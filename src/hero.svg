@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Slayarr</title>
+  <g transform="translate(64 64) rotate(45)">
+    <circle r="62" fill="#192933"/>
+    <path fill="#19c6e2" d="M-23-58.65A63 63 0 0 0-17 60.66L-17 47.03A50 50 0 0 1-23-44.4ZM23-58.65A63 63 0 0 1 17 60.66L17 47.03A50 50 0 0 0 23-44.4Z"/>
+    <path fill="#f6fcff" d="M0-71 14-45 11 11 0 6-11 11-14-45Z"/>
+    <path fill="#79e2f4" d="M0-71 14-45 11 11 0 6Z"/>
+    <path fill="#f6fcff" d="M-32 8Q-18 9 0 19Q18 9 32 8V21Q18 24 7 32V49L10 54V60L0 68-10 60V54L-7 49V32Q-18 24-32 21Z"/>
+    <path fill="#19c6e2" d="M0 19Q18 9 32 8V21Q18 24 7 32V49L10 54V60L0 68Z"/>
+  </g>
+</svg>

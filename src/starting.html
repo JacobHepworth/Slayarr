@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Slayarr</title><style>/*STYLE*/</style></head>
+<body class="hero"><div id="loading" class="starting" role="progressbar" aria-label="Loading"><!--SWORD--><p id=loadingjoke></p><span class=loadingbar></span></div>
+<script>const $=id=>document.getElementById(id)
+/*LOADING*/
+// The chosen theme is in the database, so only the jokes for both are told here.
+themeJokes.hero=[]
+showLoading()
+// Upgrading a large library takes a while, so there is more than one.
+setInterval(showLoading,8000)
+// Slayarr keeps this question until it is ready, so the answer is the sign to go on.
+async function look(){
+ try{if((await fetch(location.href,{cache:'no-store'})).status<500)return location.reload()}catch{/* it stopped, or a proxy gave up */}
+ setTimeout(look,1000)
+}
+look()</script></body></html>

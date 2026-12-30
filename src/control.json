@@ -1,0 +1,329 @@
+[
+  {
+    "action": "status",
+    "name": "get_status",
+    "scope": "read",
+    "description": "Library totals and health warnings",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "action": "movie.list",
+    "name": "list_movies",
+    "scope": "read",
+    "description": "List local movies by title prefix and cursor",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "after": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "action": "series.list",
+    "name": "list_series",
+    "scope": "read",
+    "description": "List local series by title prefix and cursor",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "after": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "action": "media.search",
+    "name": "search_media",
+    "scope": "read",
+    "description": "Search TMDB for movies or series using the configured request limits",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "movie",
+            "series"
+          ]
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "kind",
+        "query"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "action": "movie.add",
+    "name": "add_movie",
+    "scope": "manage",
+    "description": "Add a TMDB movie. Optional search also requires download permission",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tmdbId": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "monitored": {
+          "type": "boolean"
+        },
+        "qualityProfileId": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "search": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tmdbId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "action": "series.add",
+    "name": "add_series",
+    "scope": "manage",
+    "description": "Add a TMDB series with the selected monitoring and quality profile",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tmdbId": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "monitored": {
+          "type": "boolean"
+        },
+        "qualityProfileId": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "tmdbId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "action": "missing.list",
+    "name": "get_missing",
+    "scope": "read",
+    "description": "List monitored missing movies and episodes",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "movie",
+            "episode"
+          ]
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "after": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "action": "cutoff.list",
+    "name": "get_upgrades",
+    "scope": "read",
+    "description": "List monitored files below target resolution",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "movie",
+            "episode"
+          ]
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "after": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "action": "queue.list",
+    "name": "get_queue",
+    "scope": "read",
+    "description": "List active or blocked jobs after a numeric job ID",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "afterId": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "action": "download.retry",
+    "name": "retry_download",
+    "scope": "download",
+    "description": "Clear retry delay for a failed job and search for an eligible replacement. Keep the blocked release excluded",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "jobId": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "jobId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "action": "library.scan",
+    "name": "scan_library",
+    "scope": "manage",
+    "description": "Enqueue a managed library rescan",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "action": "backup.create",
+    "name": "create_backup",
+    "scope": "admin",
+    "description": "Enqueue a local snapshot",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "action": "command.status",
+    "name": "get_command",
+    "scope": "read",
+    "description": "Read one background command by ID",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "commandId": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "commandId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "action": "indexer.test",
+    "name": "test_indexers",
+    "scope": "manage",
+    "description": "Test one configured library feed by name",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "action": "media.explain",
+    "name": "explain_media",
+    "scope": "read",
+    "description": "Explain current eligibility for a local movie or episode ID",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "mediaId": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "mediaId"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

@@ -1,0 +1,25 @@
+# Build output
+/target/
+*.exe
+*.dll
+
+# Runtime data
+/data/
+/media/
+/inbox/
+*.db
+*.db-*
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.log
+*.tmp

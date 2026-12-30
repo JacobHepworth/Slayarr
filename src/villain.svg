@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Slayarr</title>
+  <defs>
+    <clipPath id="ring"><circle r="63"/></clipPath>
+  </defs>
+  <g transform="translate(64 60) rotate(45) scale(0.92)">
+    <circle r="62" fill="#16090c"/>
+    <path fill="#c40e20" d="M-17-60.66A63 63 0 0 0-17 60.66L-17 47.02A50 50 0 0 1-17-47.02ZM17-60.66A63 63 0 0 1 17 60.66L17 47.02A50 50 0 0 0 17-47.02Z"/>
+    <path clip-path="url(#ring)" fill="#16090c" stroke="#16090c" stroke-width="14" stroke-linejoin="round" d="M8-50Q-24-60-55 4Q-24-26-2-26Z"/>
+    <path fill="#565b69" d="M-5.5-50H0V52H-5.5Z"/>
+    <path fill="#2d303a" d="M0-50H5.5V52H0Z"/>
+    <path fill="#e8eaef" d="M8-50Q-24-60-55 4Q-26-34 2-32Z"/>
+    <path fill="#ff293e" d="M2-32Q-26-34-55 4Q-24-26-2-26Z"/>
+    <path fill="#e8eaef" d="M0-68L-9-48V-26H0Z"/>
+    <path fill="#c40e20" d="M0-68L9-48V-26H0Z"/>
+    <path fill="#e8eaef" d="M-7 49L-10 54V60L0 68V49Z"/>
+    <path fill="#c40e20" d="M0 49H7L10 54V60L0 68Z"/>
+  </g>
+  <g fill="#c40e20">
+    <path d="M39 111.5Q40 113.5 40.1 116.5C40.2 119.3 43.8 119.3 43.9 116.5Q44 113.5 45 111.5Z"/>
+    <path d="M52.8 115.2Q53.7 117.5 53.9 121.2C54.1 124.2 57.9 124.2 58.1 121.2Q58.3 117.5 59.2 115.2Z"/>
+    <path d="M68.6 115.2Q69.6 118 69.8 122.8C70 126.2 74 126.2 74.2 122.8Q74.4 118 75.4 115.2Z"/>
+    <path d="M89.2 108.6Q90.1 110.8 90.2 114.2C90.3 117 93.7 117 93.8 114.2Q93.9 110.8 94.8 108.6Z"/>
+  </g>
+</svg>

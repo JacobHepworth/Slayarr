@@ -1,0 +1,44 @@
+services:
+  slayarr:
+    image: ghcr.io/jacobhepworth/slayarr:latest
+    build: .
+    container_name: slayarr
+    restart: unless-stopped
+    ports:
+      # Behind a reverse proxy on this computer, use "127.0.0.1:7879:7879", so that nobody can go around the proxy.
+      - "7879:7879"
+    environment:
+      SLAYARR_BIND: "0.0.0.0"
+      SLAYARR_PORT: "7879"
+      SLAYARR_CONTROL_KEY: "${SLAYARR_CONTROL_KEY:-}"
+      SLAYARR_CONTROL_SCOPES: "${SLAYARR_CONTROL_SCOPES:-read}"
+      SLAYARR_MCP_SCOPES: "${SLAYARR_MCP_SCOPES:-read}"
+      # A new installation asks whoever creates the administrator for a code from its log: docker compose logs slayarr
+      SLAYARR_SETUP_CODE: "1"
+      # Behind a reverse proxy, set both: the names used in the browser, with a port unless it is 443 or 80, and the
+      # addresses the proxy comes from. See docs/networking.md.
+      # SLAYARR_ALLOWED_HOSTS: "slayarr.example.com"
+      # SLAYARR_TRUSTED_NETWORKS: "172.16.0.0/12"
+      # Never run import scripts or Custom Script connections, whatever the settings say:
+      # SLAYARR_DISABLE_SCRIPTS: "1"
+    # Optional: run as the user and group that own your folders, such as "1026:100" on a Synology NAS. They must be able
+    # to write to every folder under volumes. Without it, Slayarr runs as root with only the rights below.
+    # user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # For media folders that belong to somebody else, and for the permissions under Media Management.
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - FSETID
+    volumes:
+      - ./data:/app
+      - ./media:/app/media
+      - ./inbox:/app/inbox
+
