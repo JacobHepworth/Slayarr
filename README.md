@@ -8,7 +8,7 @@ Slayarr brings the jobs of Radarr, Sonarr and a request page together in one app
 
 It starts empty. You choose the sources, the download clients, the notifications and the media server it works with, and you can add more as your home lab grows.
 
-> **Version 0.1.0 is an early release.** Make backups, and expect rough edges. What has been tested, and how, is in [Radarr and Sonarr parity](docs/radarr-sonarr.md#how-it-was-tested).
+> **Version 0.1.0 is an alpha.** Things can break or change between versions. Make backups, and expect rough edges. What has been tested, and how, is in [Radarr and Sonarr parity](docs/radarr-sonarr.md#how-it-was-tested).
 
 ## What it does
 
@@ -42,10 +42,10 @@ You need Docker with Compose, on a 64-bit Intel or AMD computer.
 ```
 git clone https://github.com/JacobHepworth/Slayarr.git
 cd Slayarr
-docker compose up -d --build
+docker compose up -d
 ```
 
-The first build compiles everything and takes a while. Then:
+This downloads the published image. To compile it yourself instead, which takes a while, use `docker compose up -d --build`. Then:
 
 1. Open `http://<this computer>:7879`.
 2. Slayarr asks for a code that only its log has: `docker compose logs slayarr`. This keeps others on your network from creating the first account.
@@ -59,7 +59,7 @@ The first build compiles everything and takes a while. Then:
 
 They are created beside `docker-compose.yml`. To use folders you already have, change the left side of the lines under `volumes`.
 
-**To update,** make a backup under **System → Backup**, then run `git pull` and `docker compose up -d --build`.
+**To update,** make a backup under **System → Backup**, then run `git pull`, `docker compose pull` and `docker compose up -d`.
 
 ## Set up
 

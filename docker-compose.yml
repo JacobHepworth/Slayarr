@@ -1,6 +1,6 @@
 services:
   slayarr:
-    image: ghcr.io/jacobhepworth/slayarr:latest
+    image: ghcr.io/jacobhepworth/slayarr:alpha
     build: .
     container_name: slayarr
     restart: unless-stopped
