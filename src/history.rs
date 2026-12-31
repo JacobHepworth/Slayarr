@@ -306,7 +306,18 @@ pub fn read(db: &Connection, app: &str, version: &str, name: &str, f: &Fields) -
     if !paged {
         rows = catalog::json_rows(db, &format!("SELECT {projection} {from} ORDER BY {order}"))?;
     } else if languages.is_empty() && qualities.is_empty() && !column.is_empty() {
-        total = db.query_row(&format!("SELECT count(*) {from}"), [], |r| r.get::<_, i64>(0))? as usize;
+        let narrow = ["seriesId", "seriesIds", "seasonNumber", "episodeId", "movieId", "movieIds", "date", "downloadId"].iter().any(|k| f.contains_key(*k));
+        let count = if blocked || narrow || !also.is_empty() {
+            format!("SELECT count(*) {from}")
+        } else {
+            // The whole history. Two indexes know nearly everything that decides whether an event counts, so the
+            // events themselves, with all they say, needn't be read.
+            let kind = if tv { "episode" } else { "movie" };
+            let states = events(f, tv)?.unwrap_or_else(|| format!(" AND h.state IN ({})", STATES.map(|(state, _)| format!("'{state}'")).join(",")));
+            let counts = format!("m.kind='{kind}'{states} AND NOT (h.state='Completed' AND EXISTS(SELECT 1 FROM job_history i WHERE i.job=h.job AND i.state='Imported'))");
+            format!("SELECT (SELECT count(*) FROM file_history x INDEXED BY file_history_media CROSS JOIN media m ON m.id=x.media_id CROSS JOIN job_history h ON h.id=x.id WHERE {counts})+(SELECT count(*) FROM job_history h JOIN job_media g ON g.job=h.job JOIN media m ON m.id=g.media_id WHERE h.job IS NOT NULL AND {counts} AND NOT EXISTS(SELECT 1 FROM file_history WHERE id=h.id))")
+        };
+        total = db.query_row(&count, [], |r| r.get::<_, i64>(0))? as usize;
         rows = catalog::json_rows(db, &format!("SELECT {projection} {from} ORDER BY {order} LIMIT {size} OFFSET {skip}"))?;
     } else {
         // Quality and language are read from the release name, so SQL cannot select them.

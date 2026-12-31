@@ -1,10 +1,10 @@
 # Bazarr
 
-**Slayarr is meant to become a replacement for Bazarr, but isn't one yet.** Version 0.1.0 is far from parity: it doesn't search for subtitles, and has no subtitle providers. Until it does, run Bazarr beside it. This page says what works today, what is missing, and how to use the two together.
+**Slayarr is meant to become a replacement for Bazarr, but isn't one yet.** Version 0.1.1 is far from parity: it doesn't search for subtitles, and has no subtitle providers. Until it does, run Bazarr beside it. This page says what works today, what is missing, and how to use the two together.
 
 ## What Slayarr does
 
-| | In 0.1.0 |
+| | In 0.1.1 |
 | --- | --- |
 | Import subtitles that come with a download | Yes, if switched on. They are renamed and recycled with their video |
 | Keep the language, and marks such as forced, in the file name | Yes |
@@ -19,7 +19,7 @@ To import subtitles, open **Settings → Media Management**, switch on **Import 
 
 ## Future plans
 
-Slayarr is meant to look for subtitles itself, so that a second application isn't needed. **None of this is in 0.1.0**, and there is no date for it. The plan follows what Bazarr does:
+Slayarr is meant to look for subtitles itself, so that a second application isn't needed. **None of this is in 0.1.1**, and there is no date for it. The plan follows what Bazarr does:
 
 - **Providers you choose.** You switch on the subtitle services you want, and enter your own account or key where one is needed. None is active before that.
 - **Languages.** You say which languages you want for films and series, and Slayarr shows what is missing.

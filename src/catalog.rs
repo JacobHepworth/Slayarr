@@ -1,10 +1,8 @@
 use super::*;
 pub fn option(db: &Connection, k: &str) -> Result<String> {
-    Ok(db.query_row(
-        "SELECT coalesce((SELECT value FROM options WHERE name=?),'')",
-        [k],
-        |r| r.get(0),
-    )?)
+    Ok(db
+        .prepare_cached("SELECT coalesce((SELECT value FROM options WHERE name=?),'')")?
+        .query_row([k], |r| r.get(0))?)
 }
 pub fn json_rows(db: &Connection, sql: &str) -> Result<Value> {
     let mut st = db.prepare_cached(sql)?;

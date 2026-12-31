@@ -70,12 +70,12 @@ Slayarr aims to behave like Radarr for films and like Sonarr for series. Where t
 
 Nearly all testing is **simulated**. The tests start the real program in a container without any network, and small stand-ins answer as TMDB, indexers, download clients, media servers and message services do.
 
-| Kind | What it does | For 0.1.0 |
+| Kind | What it does | For 0.1.1 |
 | --- | --- | --- |
-| Unit tests | Rules on their own, such as names and schema upgrades. They are in `src/` | 135 passed |
+| Unit tests | Rules on their own, such as names and schema upgrades. They are in `src/` | 136 passed |
 | Acceptance tests | A whole service each, used through its web page or APIs | All 409 passed |
 | API checks | Answers are compared with the OpenAPI files of Radarr and Sonarr | Part of the acceptance tests |
-| Real download clients | A real film through real copies of SABnzbd and qBittorrent, in a closed network | Not repeated for 0.1.0. Done during development |
+| Real download clients | A real film through real copies of SABnzbd and qBittorrent, in a closed network | Not repeated for 0.1.1. Done during development |
 
 The acceptance tests are kept outside this repository, because they need reference copies of Radarr and Sonarr and video files. The unit tests run with:
 

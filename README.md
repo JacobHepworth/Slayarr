@@ -8,7 +8,7 @@ Slayarr brings the jobs of Radarr, Sonarr and a request page together in one app
 
 It starts empty. You choose the sources, the download clients, the notifications and the media server it works with, and you can add more as your home lab grows.
 
-> **Version 0.1.0 is an alpha.** Things can break or change between versions. Make backups, and expect rough edges. What has been tested, and how, is in [Radarr and Sonarr parity](docs/radarr-sonarr.md#how-it-was-tested).
+> **Version 0.1.1 is an alpha.** Things can break or change between versions. Make backups, and expect rough edges. What has been tested, and how, is in [Radarr and Sonarr parity](docs/radarr-sonarr.md#how-it-was-tested).
 
 ## What it does
 
@@ -26,7 +26,7 @@ It starts empty. You choose the sources, the download clients, the notifications
 
 ## How it compares
 
-| Program | In 0.1.0 | More |
+| Program | In 0.1.1 | More |
 | --- | --- | --- |
 | Radarr, Sonarr | Most of what they do, in one application | [Parity and testing](docs/radarr-sonarr.md) |
 | Prowlarr | Parity isn't the goal. Indexers are managed in Slayarr itself, and its Cardigann engine runs the definition files of Prowlarr's indexers once you import them | [Prowlarr and the Cardigann engine](docs/prowlarr.md) |
@@ -34,6 +34,89 @@ It starts empty. You choose the sources, the download clients, the notifications
 | Bazarr | Not at parity yet, but meant to become a replacement. Subtitles that come with a file are kept, but searching for them is still a plan | [Bazarr and future plans](docs/bazarr.md) |
 
 How Slayarr handles its own connections, a reverse proxy and the built-in WireGuard tunnel is in [Networking](docs/networking.md), with the [hardening behind a reverse proxy](docs/networking.md#how-it-is-hardened).
+
+## Benchmark
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.svg">
+  <img src="docs/images/benchmark-light.svg" alt="Memory, CPU time, disk space and answer times of Slayarr beside Radarr, Sonarr, Prowlarr and Seerr">
+</picture>
+
+**This is a simulation.** The programs are the real releases, but the library, its history, the searches, the requests and the load are made up by a script. Nobody's real library was measured, and yours will give other numbers.
+
+**What came out:** at rest, Slayarr needs 39 MB of memory where the four programs need 520 MB together. After the same work it is 478 MB against 969 MB. It answers every one of the 18 questions sooner, some only just. It uses a fifth less CPU time in total, but that comes from indexers and requests: for films and series it still needs slightly more than Radarr and Sonarr. Its software takes about half the disk space of the four, while its database is about 18% larger.
+
+<!-- benchmark -->
+|  | Radarr | Sonarr | Prowlarr | Seerr | All four | Slayarr |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Memory at rest, MB | 164 | 97 | 88 | 170 | 520 | 39 |
+| Memory after the work, MB | 240 | 157 | 266 | 307 | 969 | 478 |
+| CPU time for the same work, s | 18.7 | 9.4 | 9.8 | 2.2 | 40.0 | 32.0 |
+| CPU at rest, % of one core | 0.23 | 0.72 | 0.19 | 0.02 | 1.39 | 0.12 |
+| Database, MB | 95 | 151 | 16 | 1 | 263 | 310 |
+| Software, MB | 221 | 200 | 192 | 631 | 1,245 | 591 |
+| Start to first answer, s | 2.3 | 2.3 | 2.1 | 2.2 | – | 0.2 |
+
+| CPU time by part, s | Replaced program | Slayarr |
+| --- | ---: | ---: |
+| Films | 19 (Radarr) | 21 |
+| Series | 9.4 (Sonarr) | 9.7 |
+| Indexers | 9.8 (Prowlarr) | 1.0 |
+| Requests | 2.2 (Seerr) | 0.53 |
+
+| Median time to answer, ms | Replaced program | Slayarr |
+| --- | ---: | ---: |
+| All films | 1,027 (Radarr) | 701 |
+| One film | 5.5 (Radarr) | 3.7 |
+| Film history, 50 rows | 27 (Radarr) | 25 |
+| Missing films, 50 rows | 38 (Radarr) | 11 |
+| All series | 337 (Sonarr) | 154 |
+| Episodes of a series | 2.9 (Sonarr) | 2.3 |
+| Calendar, 30 days | 57 (Sonarr) | 53 |
+| Episode history, 50 rows | 54 (Sonarr) | 26 |
+| Missing episodes, 50 rows | 29 (Sonarr) | 25 |
+| Search of 20 indexers | 147 (Prowlarr) | 47 |
+| All indexers | 5.1 (Prowlarr) | 0.94 |
+| Indexer statistics | 365 (Prowlarr) | 0.81 |
+| Indexer history, 50 rows | 2.9 (Prowlarr) | 2.6 |
+| 500 requests | 55 (Seerr) | 22 |
+| Requests of one person | 16 (Seerr) | 6.7 |
+| Number of open requests | 5.5 (Seerr) | 0.82 |
+| All users | 3.8 (Seerr) | 1.1 |
+| Decline a request | 19 (Seerr) | 0.67 |
+<!-- /benchmark -->
+
+### Parameters of the test
+
+| Parameter | Value |
+| --- | --- |
+| Films | 10,000, of which 9,000 have a file, with 150,000 cast and crew credits |
+| Series | 1,000 with 50,000 episodes, of which 43,282 have a file |
+| History | 18,000 events for films and 86,564 for episodes |
+| Indexers | 20 made-up ones that answer on the same computer with 50 releases each, and 50,000 past searches |
+| Requests | 2,000 from 20 people, of which 400 are open at first |
+| Media files | Empty files that only claim a size. No video is read |
+| Versions | Radarr 7.1.2.11103, Sonarr 4.0.20.3014, Prowlarr 3.2.1.5871, Seerr 3.5.2 and Slayarr 0.1.1, measured on 2026-12-31 |
+| Limits | Each program has 4 processor cores and 4 GB of memory in Docker, and no internet |
+| Computer | Intel Core Ultra 9 275HX with Windows 11 and Docker Desktop, whose virtual machine has 24 cores and 15.5 GB |
+| Rounds | 3, each with freshly started programs. The figures are medians |
+
+How each figure is taken:
+
+- **Same data:** the script fills the databases of Radarr, Sonarr, Prowlarr and Seerr directly. Slayarr imports the first two through its own backup import. The script then adds what a backup leaves out, such as descriptions and credits, and the searches and requests.
+- **Other load:** the computer was also in normal use, and Windows shares its processor with everything else that runs. So a fixed calculation is timed on the same cores before and after each program is read, and reading waits until the computer is as fast as usual. In this run that calculation never took more than 8% longer than at its fastest. The programs are read one at a time, by a reader on other cores, and every second round goes in the reverse order.
+- **Memory** is what `docker stats` shows. At rest, a program has been running for at least 50 seconds without being asked anything.
+- **CPU time** is what the kernel counts for the container during 20 rounds of the questions in the table, one at a time. Searches are the exception, with 8 rounds. The four programs each do their own part, and Slayarr does all of them.
+- **Answer times** run from sending a question to having the whole answer, through the API. Most of the request questions are the exception: there Slayarr gets the calls that its own page makes.
+- **Searches** go through all 20 indexers and bring back 1,000 releases. They are 2.5 seconds apart, because programs leave an indexer alone for a moment after each request, and that waiting shouldn't count.
+- **Databases** are the main database files, tightly packed before the first round. Posters, logs and backups don't count.
+- **Software** is everything in the Docker image, unpacked. For Slayarr that is 55 MB for the program itself, and the rest is Debian with ffmpeg.
+
+What it doesn't show: downloading, importing, scanning folders, making new requests (which needs TMDB), many people at once, or the web pages themselves.
+
+The programs also don't do exactly the same work. Slayarr keeps and returns less detail about searches, releases and indexers than Prowlarr. It keeps running totals for the statistics, where Prowlarr adds up its whole history. For requests it keeps the title and plot, which Seerr doesn't. Seerr also tries to look up each declined title at TMDB for its notifications, which fails here without the internet.
+
+To repeat it, you need Docker and Node 22 or later. Build the image with `docker build -t slayarr-bench:candidate .`, then run `node benchmark/run.mjs` and `node benchmark/chart.mjs`. It takes about fifteen minutes and downloads the images of the other programs. `node benchmark/run.mjs clean` removes its containers and volumes. The raw figures are in [benchmark/results.json](benchmark/results.json).
 
 ## Install
 
@@ -89,6 +172,18 @@ Slayarr is a tool for organising media. It comes without any content. What you c
 The library again, in the Villain theme.
 
 The library, requests and releases in these pictures are made up. The posters are the real ones of openly licensed films. See the [credits](docs/images/CREDITS.md).
+
+## Why TMDB and not TheTVDB
+
+Sonarr identifies series through TheTVDB. Slayarr takes all its metadata, for films and series, from the TMDB API instead. That was a deliberate decision, because the [terms of TheTVDB](https://www.thetvdb.com/tos) were too limiting for this project:
+
+- The licence covers only the product it was requested for. It can't be transferred, and the data can't be passed on to others. Slayarr is free software that everyone runs, changes and shares for themselves, which is hard to fit into that.
+- It doesn't include the right to show images. That has to come from the owner of each one.
+- Access is [free below a certain revenue](https://thetvdb.com/api-information/signup) and paid above it, and both the terms and the fees can change.
+
+With TMDB, everyone enters a free key of their own, and films and series come from one place. TMDB has limits too: its free key is for non-commercial use, asks for attribution, and allows data to be kept for six months at most. Slayarr is built around these.
+
+The price is that a series only TheTVDB knows can't be added, and that seasons are numbered as TMDB does it. TheTVDB's IDs still work for matching, as far as TMDB knows them.
 
 ## Settings of the container
 

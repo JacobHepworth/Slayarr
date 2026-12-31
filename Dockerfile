@@ -1,6 +1,7 @@
 FROM rust:1-bookworm AS builder
 # Without it every query takes one lock to count memory, and lists worked out on several cores wait for each other.
-ENV LIBSQLITE3_FLAGS="-DSQLITE_DEFAULT_MEMSTATUS=0"
+# The second one gives every connection a page cache of its own, where they would otherwise share one and its lock.
+ENV LIBSQLITE3_FLAGS="-DSQLITE_DEFAULT_MEMSTATUS=0 -USQLITE_ENABLE_MEMORY_MANAGEMENT"
 WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-dev pkg-config && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock ./

@@ -11,6 +11,10 @@ fn list(db: &Connection, sql: &str, params: impl rusqlite::Params) -> Result<Val
     Ok(Value::Array(out))
 }
 fn paged(db: &Connection, from: &str, projection: &str, order: &str, f: &Fields) -> Result<Value> {
+    paged_by(db, &format!("SELECT count(*) {from}"), from, projection, order, f)
+}
+/// `count` is a query for the number of all rows, for lists that have a quicker one than going through them.
+fn paged_by(db: &Connection, count: &str, from: &str, projection: &str, order: &str, f: &Fields) -> Result<Value> {
     let page = f
         .get("page")
         .and_then(|s| s.parse::<u32>().ok())
@@ -21,7 +25,7 @@ fn paged(db: &Connection, from: &str, projection: &str, order: &str, f: &Fields)
         .and_then(|s| s.parse::<u32>().ok())
         .unwrap_or(10)
         .clamp(1, 1000) as i64;
-    let count: i64 = db.query_row(&format!("SELECT count(*) {from}"), [], |r| r.get(0))?;
+    let count: i64 = db.query_row(count, [], |r| r.get(0))?;
     let desc = f.get("sortDirection").is_none_or(|v| !v.eq_ignore_ascii_case("ascending"));
     let dir = if desc { "DESC" } else { "ASC" };
     let records = list(
@@ -56,7 +60,8 @@ fn media(db: &Connection, tv: bool, resource: &str, id: Option<i64>, f: &Fields)
     }
     if tv {
         if let Some(s) = numeric(f, "seriesId")? {
-            from += &format!(" AND a.id={s}");
+            // The name finds the episodes through an index. The number alone would go through every episode there is.
+            from += &format!(" AND a.id={s} AND d.series=(SELECT label FROM api_ids WHERE id={s})");
         }
         if let Some(n) = numeric(f, "seasonNumber")? {
             from += &format!(" AND d.season={n}");
@@ -176,7 +181,7 @@ fn media(db: &Connection, tv: bool, resource: &str, id: Option<i64>, f: &Fields)
         if tv {
             from += " AND m.id=(SELECT min(o.id) FROM media o WHERE o.path=m.path)";
         }
-        return files(db, &policy::Profiles::load(db)?, tv, &from);
+        return files(db, &policy::Profiles::load(db)?, tv, &from, []);
     }
     located(
         db,
@@ -190,20 +195,21 @@ fn media(db: &Connection, tv: bool, resource: &str, id: Option<i64>, f: &Fields)
 /// The file of one title.
 pub fn file(db: &Connection, formats: &policy::Profiles, tv: bool, id: i64) -> Result<Option<Value>> {
     // Episodes in one file share its number, which is that of the first.
-    let mut rows = files(db, formats, tv, &format!("{JOINS} WHERE m.id=(SELECT min(o.id) FROM media o WHERE o.path=(SELECT path FROM media WHERE id={id}))"))?;
+    let mut rows = files(db, formats, tv, &format!("{JOINS} WHERE m.id=(SELECT min(o.id) FROM media o WHERE o.path=(SELECT path FROM media WHERE id=?))"), [id])?;
     Ok(rows.as_array_mut().and_then(Vec::pop))
 }
-fn files(db: &Connection, formats: &policy::Profiles, tv: bool, from: &str) -> Result<Value> {
+fn files(db: &Connection, formats: &policy::Profiles, tv: bool, from: &str, params: impl rusqlite::Params) -> Result<Value> {
     let projection = if tv {
             "json_object('id',m.id,'seriesId',a.id,'seasonNumber',d.season,'path',m.path,'qualityCutoffNotMet',json(iif(m.unmet=1,'true','false')),'quality',m.quality)"
         } else {
             "json_object('id',m.id,'movieId',m.id,'path',m.path,'qualityCutoffNotMet',json(iif(m.unmet=1,'true','false')),'quality',m.quality)"
         };
-        let mut rows = json_rows(
+        let mut rows = list(
             db,
             &format!(
                 "SELECT json_patch({projection},coalesce((SELECT body FROM file_attributes WHERE path=m.path),'{{}}')) {from} AND m.path IS NOT NULL ORDER BY m.key"
             ),
+            params,
         )?;
         for row in rows.as_array_mut().unwrap() {
             file_details(db, formats, row, tv)?;
@@ -231,7 +237,12 @@ fn spread(db: &Connection, rows: &mut [Value], work: impl Fn(&Connection, &mut [
     let Some(file) = file else { return work(db, rows) };
     let size = rows.len().div_ceil(workers);
     std::thread::scope(|scope| {
-        let parts: Vec<_> = rows.chunks_mut(size).map(|part| scope.spawn(|| work(&open_at(file)?, part))).collect();
+        let parts: Vec<_> = rows.chunks_mut(size).map(|part| scope.spawn(|| {
+            let db = open_at(file)?;
+            // One transaction for the whole part. Otherwise each small query would lock and check the database again.
+            db.execute_batch("BEGIN")?;
+            work(&db, part)
+        })).collect();
         parts.into_iter().try_for_each(|part| part.join().map_err(|_| anyhow::anyhow!("Unable to list the library"))?)
     })
 }
@@ -280,7 +291,7 @@ fn file_details(
         if row["edition"].is_null() {
             row["edition"] = json!(grade::edition(&name));
         }
-        let source: Option<String> = db.query_row("SELECT max(source) FROM imported WHERE destination=?", [&path], |r| r.get(0))?;
+        let source: Option<String> = db.prepare_cached("SELECT max(source) FROM imported WHERE destination=?")?.query_row([&path], |r| r.get(0))?;
         if let Some(source) = source {
             row["originalFilePath"] = json!(source);
         }
@@ -783,7 +794,12 @@ fn indexer_history(db: &Connection, name: &str, f: &Fields) -> Result<Value> {
     }
     let projection = "json_object('id',h.id,'indexerId',a.id,'successful',json(iif(h.success,'true','false')),'date',strftime('%Y-%m-%dT%H:%M:%SZ',h.stamp),'eventType',iif(h.mode='rss','indexerRss','indexerQuery'),'data',json_object('elapsed',CAST(h.elapsed AS TEXT)))";
     if name == "history" {
-        paged(db, &from, projection, "h.id", f)
+        if f.contains_key("date") {
+            return paged(db, &from, projection, "h.id", f);
+        }
+        let only = numeric(f, "indexerId")?.map_or(String::new(), |id| format!(" WHERE a.id={id}"));
+        let count = format!("SELECT coalesce(sum(n),0) FROM (SELECT source,count(*) n FROM indexer_events GROUP BY source) h JOIN api_ids a ON a.domain='indexer' AND a.label=h.source{only}");
+        paged_by(db, &count, &from, projection, "h.id", f)
     } else {
         json_rows(db, &format!("SELECT {projection} {from} ORDER BY h.id DESC"))
     }

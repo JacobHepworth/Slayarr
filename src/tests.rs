@@ -2625,3 +2625,37 @@ fn every_table_behind_stored_file_details_drops_them() -> Result<()> {
     }
     Ok(())
 }
+
+/// The totals of whole histories come from quicker queries than their pages. They have to agree with the rows.
+#[test]
+fn history_totals_match_their_rows() -> Result<()> {
+    let db = db();
+    db.execute_batch(
+        "INSERT INTO media(id,kind,key,title) VALUES(1,'movie','sintel 2010','Sintel 2010'),(2,'episode','caminandes s01e01','Caminandes S01E01'),(3,'episode','caminandes s01e02','Caminandes S01E02');
+INSERT INTO details(media_id,series,season,episode) VALUES(2,'Caminandes',1,1),(3,'Caminandes',1,2);
+INSERT INTO jobs(id,title,url,media_id) VALUES(1,'Sintel 2010','https://example.invalid/1',1),(2,'Caminandes S01','https://example.invalid/2',2),(3,'Elsewhere','https://example.invalid/3',NULL);
+INSERT OR IGNORE INTO job_media(job,media_id) VALUES(2,3);
+DELETE FROM job_history;
+INSERT INTO job_history(id,job,state) VALUES(1,1,'Sent'),(2,1,'Completed'),(3,1,'Imported'),(4,2,'Sent'),(5,2,'Completed'),(6,2,'Queued'),(7,3,'Sent'),(8,NULL,'Deleted'),(9,NULL,'Renamed'),(10,1,'Blocked'),(11,2,'Ignored');
+INSERT INTO file_history(id,media_id,title,body) VALUES(3,1,'Sintel 2010','{}'),(8,1,'Sintel 2010','{}'),(9,2,'Caminandes S01E01','{}');
+INSERT INTO providers(name,url) VALUES('One','https://example.invalid/1'),('Two','https://example.invalid/2');
+INSERT INTO indexer_events(source,success,elapsed,hits,mode) VALUES('One',1,1,1,'rss'),('One',0,1,0,'search'),('Two',1,1,1,'search'),('Forgotten',1,1,1,'rss');",
+    )?;
+    let check = |path: &str, query: &str, expected: i64| -> Result<()> {
+        let page = compat::read(&db, &format!("{path}?pageSize=1000&{query}"))?;
+        assert_eq!(page["records"].as_array().unwrap().len() as i64, expected, "{path} {query}");
+        assert_eq!(page["totalRecords"], expected, "{path} {query}");
+        Ok(())
+    };
+    // The end of a download that was imported is left out. A pack counts once for each of its episodes.
+    check("/radarr/api/v3/history", "", 4)?;
+    check("/radarr/api/v3/history", "eventType=1", 1)?;
+    check("/radarr/api/v3/history", "movieIds=1", 4)?;
+    check("/sonarr/api/v3/history", "", 7)?;
+    check("/sonarr/api/v3/history", "eventType=1", 2)?;
+    check("/sonarr/api/v3/history", "episodeId=3", 3)?;
+    check("/prowlarr/api/v1/history", "", 3)?;
+    let one: i64 = db.query_row("SELECT id FROM api_ids WHERE domain='indexer' AND label='One'", [], |r| r.get(0))?;
+    check("/prowlarr/api/v1/history", &format!("indexerId={one}"), 2)?;
+    Ok(())
+}

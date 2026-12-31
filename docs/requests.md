@@ -40,7 +40,7 @@ People see the library and the state of their requests. They don't see paths, se
 
 **[Slayarr Requests](https://github.com/JacobHepworth/Slayarr-Request)** adds a **Requests** tab to the web page of your media server. People can also report a file from the page of a film or episode. Apps that don't show the web page, such as those for TVs, have no tab.
 
-> The plugin's own page names the version of Slayarr that each feature needs, with numbers from before the public release, such as 0.7.26. Slayarr 0.1.0 is newer than all of them and has every one of these features.
+> The plugin's own page names the version of Slayarr that each feature needs, with numbers from before the public release, such as 0.7.26. Slayarr 0.1.1 is newer than all of them and has every one of these features.
 
 1. **Install it.** In the dashboard of the media server, open **Plugins → Repositories**, add the address for your server, and install **Slayarr Requests** from the catalogue.
 
