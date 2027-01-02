@@ -211,6 +211,7 @@ fn select(db: &Connection, video: &Video) -> Result<Vec<(PathBuf, PathBuf)>> {
             }
             if real == 1 {
                 chosen = subtitles;
+                logs::add(db, &format!("Imported any available subtitle file for {}, because none says what it is for", src.display()))?;
             }
         }
     }
@@ -256,7 +257,7 @@ pub fn carry(
     let files = match select(db, video) {
         Ok(files) => files,
         Err(e) => {
-            note(db, video.src, &e)?;
+            logs::add(db, &format!("Failed to look for extra files of {}: {e}", video.src.display()))?;
             return Ok(brought);
         }
     };
@@ -276,17 +277,17 @@ pub fn carry(
             let _ = fs::remove_file(&stage);
             note(db, &from, &e)?;
         } else {
+            logs::add(db, &format!("Imported the {} file {} to {}", sort(&from), from.display(), to.display()))?;
             brought.push(from);
         }
     }
     Ok(brought)
 }
+fn sort(file: &Path) -> &'static str {
+    if files::subtitle(file) { "subtitle" } else { "extra" }
+}
 fn note(db: &Connection, file: &Path, error: &anyhow::Error) -> Result<()> {
-    db.execute(
-        "INSERT INTO events(note) VALUES(?)",
-        [format!("Failed to import extra file {}: {error}", file.display())],
-    )?;
-    Ok(())
+    logs::add(db, &format!("Failed to import {} file {}: {error}", sort(file), file.display()))
 }
 /// Registered files that go with a library video and leave with it.
 pub fn beside(db: &Connection, video: &str) -> Result<Vec<String>> {

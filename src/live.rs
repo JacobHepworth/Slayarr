@@ -571,7 +571,7 @@ pub fn start() -> Result<std::thread::JoinHandle<()>> {
             })();
             announce(&changed);
             if let Err(e) = result {
-                eprintln!("Live updates: {}", logs::redact(&e.to_string()));
+                logs::trouble(&db, &format!("Live updates failed. {e}"));
                 std::thread::sleep(Duration::from_secs(1));
             }
         }

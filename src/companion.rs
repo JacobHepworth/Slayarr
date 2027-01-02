@@ -117,7 +117,7 @@ pub fn arrange(db: &Connection, host: &Host, f: &Fields) -> Result<Value> {
         return answer("failed", why);
     }
     if let Err(e) = host.introduce() {
-        eprintln!("The Requests plugin did not take the names of users. {}", logs::redact(&e.to_string()));
+        logs::trouble(db, &format!("The Requests plugin failed to take the names of users. {e}"));
     }
     db.execute("INSERT INTO events(note) VALUES(?)", [format!("Set up the Requests tab on {}", host.name)])?;
     ready()
@@ -138,7 +138,7 @@ pub fn release(db: &Connection, host: &Host) -> Result<()> {
         Ok(())
     };
     if let Err(e) = clear() {
-        eprintln!("The Requests plugin kept its old settings. {}", logs::redact(&e.to_string()));
+        logs::trouble(db, &format!("The Requests plugin kept its old settings, because changing them failed. {e}"));
     }
     Ok(())
 }

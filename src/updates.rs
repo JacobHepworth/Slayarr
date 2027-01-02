@@ -84,16 +84,20 @@ pub fn due(db: &Connection) -> Result<bool> {
     let looked = state(db, "releases_looked")?.parse().unwrap_or(0);
     let wait: bool = db.query_row("SELECT ?>unixepoch()-?", [looked, AGAIN], |r| r.get(0))?;
     if !wait {
-        let _ = check(db);
+        if let Err(e) = check(db) {
+            logs::trouble(db, &format!("Looking for a new version failed. {e}"));
+        }
     }
     Ok(!wait)
 }
-/// Releases of the chosen channel, newest first. Only the main one leaves out early versions.
+/// Releases of the chosen channel, newest first. Only the main one leaves out early versions, once there is another.
 fn releases(db: &Connection) -> Result<Vec<Value>> {
     let branch = catalog::option(db, "update_branch")?;
     let main = matches!(branch.as_str(), "" | "main" | "master");
     let mut all: Vec<Value> = serde_json::from_str(&state(db, "releases")?).unwrap_or_default();
-    all.retain(|r| !main || r["early"] != true);
+    if main && all.iter().any(|r| r["early"] != true) {
+        all.retain(|r| r["early"] != true);
+    }
     all.sort_by_cached_key(|r| std::cmp::Reverse(numbers(r["version"].as_str().unwrap_or_default())));
     Ok(all)
 }

@@ -460,14 +460,14 @@ pub fn start() -> Result<std::thread::JoinHandle<()>> {
             match deliver(&db, &mut waiting).and_then(|more| if more { Ok(true) } else { waiting.update(&db).map(|_| false) }) {
                 Ok(true) => continue,
                 Ok(false) => (),
-                Err(e) => eprintln!("{}", logs::redact(&e.to_string())),
+                Err(e) => logs::trouble(&db, &format!("Delivering notifications failed. {e}")),
             }
             // Problems during the first minutes are often only the rest of the computer starting.
             if uptime() > 900 && checked.elapsed().as_secs() >= 60 {
                 checked = Instant::now();
                 let looked = compat::checks(&db).and_then(|found| notices::health(&db, &mut known, &found));
                 if let Err(e) = looked {
-                    eprintln!("{}", logs::redact(&e.to_string()));
+                    logs::trouble(&db, &format!("The health check for notifications failed. {e}"));
                 }
             }
             std::thread::park_timeout(Duration::from_millis(500));

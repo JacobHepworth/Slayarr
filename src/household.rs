@@ -366,6 +366,7 @@ pub fn refresh(db: &Connection) -> Result<Vec<Member>> {
     }
     if !account::expel(&tx)? && account::ready(&tx)? {
         println!("No administrator can sign in any more. \"Forgot password\" on the sign-in page creates one with a code that appears here.");
+        logs::trouble(&tx, "No administrator can sign in any more. \"Forgot password\" on the sign-in page creates one with a code from the container's output.");
     }
     tx.commit()?;
     Ok(all)

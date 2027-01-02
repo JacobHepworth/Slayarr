@@ -49,13 +49,16 @@ function indexerEditor(r,extra){
  const f=form([['name','Name',r.title||'','text',true],['enabled','Enable',on(r.enabled),addYes],'Settings',
   ...plain?[['url','API URL','','url',!saved,{help:'Newznab or Torznab address with its API key.'+(saved?' Leave it empty to keep the saved one.':'')}]]:[],
   ...typed?[]:[['cats','Categories',r.cats||'','text',false,{help:'Category numbers, separated by commas'}],['ratio','Seed Ratio',r.ratio??'','text',false,{help:'Ratio to reach before a torrent stops. Empty leaves it to the download client.'}],['minutes','Seed Time (minutes)',r.minutes??'','text',false,{help:'Empty leaves it to the download client'}]],
+  ['queries','Query Limit',r.limits?.queries??'','number',false,{min:1,max:1000000,help:'How many queries Slayarr may make to this indexer in a day or hour. RSS, searches and each further page count. Empty means no limit.',advanced:true}],
+  ['grabs','Grab Limit',r.limits?.grabs??'','number',false,{min:1,max:1000000,help:'How many releases Slayarr may fetch from this indexer in a day or hour. Releases found after that wait in the queue. Empty means no limit.',advanced:true}],
+  ['per','Limits Unit',r.limits?.per||'day',[['day','Day'],['hour','Hour']],false,{help:'The time that both limits are for, counted back from now',advanced:true}],
   ['client','Download Client',r.client||'',[['','(Any)'],...clients.filter(c=>c.key===r.client||!r.protocol||c.protocol===r.protocol).map(c=>[c.key,c.name]),...r.client&&!clients.some(c=>c.key===r.client)?[[r.client,'Removed client']]:[]],false,{help:'Which client gets releases of this indexer'}],
   ['profile','Sync Profile',r.profile||0,[[0,'(None)'],...profiles.map(p=>[p.id,p.name])],false,{help:'What a profile switches off stays off for movies and for series',advanced:true}],
   ...parts],'Save',d=>changeTried('indexer-save',{body:JSON.stringify(body(d))},!saved))
  const read=f.read
  function body(d=read()){
   const part=k=>d[k+'.used']===undefined?undefined:{used:d[k+'.used']==='1',rss:d[k+'.rss']==='1',automatic:d[k+'.automatic']==='1',interactive:d[k+'.interactive']==='1',priority:Number(d[k+'.priority']),tags:d[k+'.tags'],...k==='series'?{season:Number(d[k+'.season']),searches:Number(d[k+'.searches'])}:{}}
-  return {...saved?{id:r.id}:{},name:d.name,enabled:d.enabled==='1',implementation:r.implementation,kind:r.kind,own:r.own,...typed||r.kind&&r.fields?{fields:inputs.read()}:{},url:d.url,cats:d.cats,ratio:d.ratio,minutes:d.minutes,client:d.client,profile:Number(d.profile),movie:part('movie'),series:part('series')}
+  return {...saved?{id:r.id}:{},name:d.name,enabled:d.enabled==='1',implementation:r.implementation,kind:r.kind,own:r.own,...typed||r.kind&&r.fields?{fields:inputs.read()}:{},url:d.url,cats:d.cats,ratio:d.ratio,minutes:d.minutes,limits:{queries:d.queries?Number(d.queries):null,grabs:d.grabs?Number(d.grabs):null,per:d.per},client:d.client,profile:Number(d.profile),movie:part('movie'),series:part('series')}
  }
  const at=[...f.querySelectorAll('h3')].find(h=>h.textContent==='Settings')
  at.after(...r.broken?[el('p',r.broken,'warning')]:[],...r.notes?[raw(el('p',r.notes))]:[],...list.filter(f=>f.type==='info').map(f=>raw(el('p',f.label===f.value?f.value:f.label+': '+f.value))),...inputs.nodes.map(n=>n.node))
@@ -112,6 +115,11 @@ function manageIndexers(){
    await done(some.length+' changed')
   })))},true]])
 }
+// What an indexer with limits has had of them.
+function limitLine({queries,grabs,per,asked,grabbed}){
+ const parts=[...queries?['Queries '+asked+' of '+queries]:[],...grabs?['Grabs '+grabbed+' of '+grabs]:[]]
+ return parts.length?[el('small',parts.join(' • ')+(per==='hour'?' in the last hour':' in the last 24 hours')),...queries&&asked>=queries?[badge('Query limit reached','bad')]:[],...grabs&&grabbed>=grabs?[badge('Grab limit reached','bad')]:[]]:[]
+}
 async function indexersPage(gen){
  const [rows,extra,p,o]=await Promise.all([api('indexer-rows'),indexerExtra(),api('preferences'),api('options')]);if(gen!==seq)return
  const names=new Map(extra.clients.map(c=>[c.key,c.name]))
@@ -123,6 +131,7 @@ async function indexersPage(gen){
   block('cardbody',block('labels',raw(el('span',r.implementationName||r.kind)),r.protocol?badge(r.protocol):''),
    ...libraryNames.filter(([k])=>r[k].offered&&(!r.own||r.own===k)).map(([k,name])=>el('small',name+': '+(r[k].used?[modeNames.filter(([m])=>r[k][m]).map(m=>m[1]).join(', ')||'Off','Priority '+r[k].priority].join(' • '):'Not used'))),
    ...libraryNames.filter(([k])=>r[k].offered&&r[k].used&&r[k].tags).map(([k,name])=>raw(el('small',name+' with '+r[k].tags))),
+   ...limitLine(r.limits),
    r.client?raw(el('small','Client: '+(names.get(r.client)||'Removed client'))):'',r.retry?badge('Paused after failures until '+when(r.retry),'bad'):'',r.broken?badge('Definition missing','bad'):'',testBadge(testedIndexers,r.id)),
   actions(button('Edit',()=>indexerEditor(r,extra)),button('Clone',()=>indexerEditor({...r,id:undefined,title:r.title+' - Copy',fields:r.fields&&copied(r.fields)},extra)),button('Test',async()=>{const {message}=await testIndexer(r);testedIndexers.set(r.id,'');await render();note(r.title+': '+message)}),button('Remove',()=>leave('indexer',r.title,'remove',{title:r.title}))))))
  $('panel').append(rows.length?cards:el('p','There are no indexers yet. Add one to search for releases.'),actions(button('Add Indexer',indexer,'primary')))

@@ -47,6 +47,7 @@ mod indexer_proxy;
 mod integration;
 mod languages;
 mod library;
+mod limits;
 mod list_apps;
 mod list_feeds;
 mod list_kinds;
@@ -656,10 +657,13 @@ fn plain_host(name: &str) -> bool {
     !name.is_empty() && name.len() <= 255 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._:[]".contains(&b))
 }
 /// Says once in the log why a name is refused, because nothing else can.
-fn unknown_host(name: Option<&str>) {
+fn unknown_host(db: &Connection, name: Option<&str>) {
     static SAID: std::sync::Once = std::sync::Once::new();
     if let Some(name) = name.filter(|n| plain_host(n)) {
-        SAID.call_once(|| eprintln!("Refused a request for {name}. If you use this name in the browser, add it to SLAYARR_ALLOWED_HOSTS."));
+        SAID.call_once(|| {
+            let text = format!("Refused a request for {name}. If you use this name in the browser, add it to SLAYARR_ALLOWED_HOSTS.");
+            logs::trouble(db, &text);
+        });
     }
 }
 fn forbidden() -> (String, &'static str, u16) {
@@ -729,6 +733,11 @@ fn handle_at(mut req: server::Request, db: &mut Connection, host: &str) -> Resul
     let person = matches!(access, account::Access::Person(_));
     let port = PORT.get().copied().unwrap_or(7879);
     let authority = header("host");
+    // Who asks, as far as the log and the count of wrong guesses are concerned.
+    let visitor = || {
+        let forwarded = req.headers().iter().filter(|h| h.field.equiv("X-Forwarded-For")).map(|h| h.value.as_str()).collect::<Vec<_>>().join(",");
+        server::visitor(req.peer(), &forwarded, &networks)
+    };
     let same_origin = origin_matches(header("origin"), scheme, authority);
     if live::wants(url) && host_allowed(authority, host, port) {
         return live::serve(req, url, db, same_origin);
@@ -743,7 +752,7 @@ fn handle_at(mut req: server::Request, db: &mut Connection, host: &str) -> Resul
     // The library list comes ready as text, which may have been kept.
     let mut ready: Option<overview::Answer> = None;
     let (body, mime, status) = if !host_allowed(authority, host, port) {
-        unknown_host(authority);
+        unknown_host(db, authority);
         forbidden()
     } else if url == control::PATH {
         control::http(&mut req, db)?
@@ -764,11 +773,10 @@ fn handle_at(mut req: server::Request, db: &mut Connection, host: &str) -> Resul
                 req.respond(response)?;
                 return Ok(());
             }
-            Err(_) => (
-                "Single sign-on is not configured or available.".into(),
-                "text/plain",
-                503,
-            ),
+            Err(e) => {
+                logs::trouble(db, &format!("OpenID sign-in failed • {e}"));
+                ("Single sign-on is not configured or available.".into(), "text/plain", 503)
+            }
         }
     } else if req.method() == &Method::Get && matches!(web, "login/plex" | "signin-plex") && !url.starts_with("/prowlarr/") {
         let query = form_urlencoded::parse(url.split_once('?').map_or("", |x| x.1).as_bytes()).into_owned().collect();
@@ -817,7 +825,11 @@ fn handle_at(mut req: server::Request, db: &mut Connection, host: &str) -> Resul
     {
         let mut bytes = vec![];
         req.as_reader().take(32769).read_to_end(&mut bytes)?;
-        if bytes.len() <= 32768 && identity::logout(db, &bytes).is_ok() {
+        let done = if bytes.len() <= 32768 { identity::logout(db, &bytes) } else { Err(anyhow::anyhow!("Too large")) };
+        if let Err(e) = &done {
+            logs::trouble(db, &format!("Signing out for the OpenID provider failed. {e}"));
+        }
+        if done.is_ok() {
             (String::new(), "text/plain", 200)
         } else {
             (
@@ -839,7 +851,7 @@ fn handle_at(mut req: server::Request, db: &mut Connection, host: &str) -> Resul
     } else if req.method() == &Method::Get && matches!(web, "logout" | "loggedout") {
         if web == "logout" && !url.starts_with("/prowlarr/") {
             // Also sign out at the provider, which then sends the browser back.
-            let target = account::end(db, cookies)?
+            let target = account::end(db, cookies, &visitor())?
                 .and_then(|hint| identity::end_session(&hint, &format!("{scheme}{}{base}", authority.unwrap_or(host))))
                 .unwrap_or_else(|| format!("{base}/loggedout"));
             let response = Response::from_string("")
@@ -862,8 +874,7 @@ fn handle_at(mut req: server::Request, db: &mut Connection, host: &str) -> Resul
             let route = web.to_owned();
             let cookies = cookies.to_owned();
             let content_type = header("content-type").unwrap_or_default().to_owned();
-            let forwarded = req.headers().iter().filter(|h| h.field.equiv("X-Forwarded-For")).map(|h| h.value.as_str()).collect::<Vec<_>>().join(",");
-            let who = server::visitor(req.peer(), &forwarded, &networks);
+            let who = visitor();
             let mut bytes = vec![];
             req.as_reader().take(8193).read_to_end(&mut bytes)?;
             let result = account::form(&content_type, &bytes).and_then(|fields| {
@@ -968,6 +979,7 @@ fn handle_at(mut req: server::Request, db: &mut Connection, host: &str) -> Resul
             .or_else(|| header("authorization").filter(|_| !url.starts_with("/prowlarr/")).map(|v| v.replace("Bearer ", "")))
             .unwrap_or_default();
         if key.is_empty() || !account::equal(given.as_bytes(), key.as_bytes()) || !same_origin {
+            logs::trouble(db, &format!("Refused an API request from {} without a valid API key", visitor()));
             (
                 json!({"error":"A configured API key is required"}).to_string(),
                 "application/json",
@@ -1072,6 +1084,9 @@ fn handle_at(mut req: server::Request, db: &mut Connection, host: &str) -> Resul
                         None => (v, status),
                     })
                 };
+                if let Err(e) = &result {
+                    logs::request(db, &format!("{} {}", req.method(), url.split('?').next().unwrap_or_default()), e, false);
+                }
                 match result {
                     Ok((v, status)) => (
                         if v.is_null() && !ui_path(url).contains("/action/") {
@@ -1145,7 +1160,11 @@ fn handle_at(mut req: server::Request, db: &mut Connection, host: &str) -> Resul
                 ),
             }
         } else {
-            match compat::read(db, url) {
+            let found = compat::read(db, url);
+            if let Err(e) = &found {
+                logs::request(db, &format!("GET {}", url.split('?').next().unwrap_or_default()), e, true);
+            }
+            match found {
                 Ok(Value::String(text))
                     if req
                         .url()
@@ -1204,6 +1223,9 @@ fn handle_at(mut req: server::Request, db: &mut Connection, host: &str) -> Resul
                 let fields = form_urlencoded::parse(&data).into_owned().collect();
                 requests::portal(db, access, &route, &fields, &cookies)
             };
+            if let Err(e) = &result {
+                logs::request(db, &format!("the request page's {route}"), e, false);
+            }
             match result {
                 Ok(v) => (v.to_string(), "application/json", 200),
                 Err(e) => {
@@ -1276,6 +1298,15 @@ fn handle_at(mut req: server::Request, db: &mut Connection, host: &str) -> Resul
         } else {
             api(db, url.trim_start_matches('/'), &fields)
         };
+        if let Err(e) = &result {
+            // The page reaches both APIs through one address, which says nothing.
+            let get = |k: &str| fields.get(k).map_or("", String::as_str);
+            let (what, reading) = match url {
+                "/call" => (format!("{} {}", get("method"), get("path")), get("method") == "GET"),
+                _ => (url.split('?').next().unwrap_or_default().trim_start_matches('/').to_owned(), false),
+            };
+            logs::request(db, &what, e, reading);
+        }
         match result {
             Ok(v) => (ready.as_ref().map_or_else(|| v.to_string(), |(text, _)| text.to_string()), "application/json", 200),
             Err(e) => (
@@ -1430,9 +1461,10 @@ fn main() -> Result<()> {
     outbound::configure(&init)?;
     let _ = BASE.set(preferences::url_base(&init)?);
     if let Err(e) = covers::sweep(&init) {
-        eprintln!("Artwork cleanup failed. {e}");
+        logs::trouble(&init, &format!("Artwork cleanup failed. {e}"));
     }
     let console = catalog::option(&init, "console_level")?;
+    logs::add(&init, &format!("Started Slayarr {}", env!("CARGO_PKG_VERSION")))?;
     drop(init);
     let handler = stop_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
     unsafe {
@@ -1471,10 +1503,13 @@ fn main() -> Result<()> {
                     if matches!(level.as_str(), "trace" | "debug") {
                         eprintln!("Request finished in {} ms", start.elapsed().as_millis());
                     }
-                    if let Err(e) = outcome
-                        && !matches!(level.as_str(), "off" | "fatal")
-                    {
-                        eprintln!("{}", logs::redact(&e.to_string()))
+                    if let Err(e) = outcome {
+                        if !e.is::<std::io::Error>() {
+                            logs::trouble(&db, &format!("A request failed. {e:#}"));
+                        } else if !matches!(level.as_str(), "off" | "fatal") {
+                            // A visitor who went away is nothing for the log.
+                            eprintln!("{}", logs::redact(&e.to_string()))
+                        }
                     }
                 }
             }));
@@ -1511,6 +1546,7 @@ fn main() -> Result<()> {
         ensure!(!failed, "Worker failed during service shutdown");
         if LIFECYCLE.load(Ordering::Acquire) == STOP {
             server.settle();
+            logs::add(&open()?, "Slayarr stopped")?;
             return Ok(());
         }
         greeter = Some(starting::Greeter::start(&server));

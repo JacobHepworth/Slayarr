@@ -45,10 +45,12 @@ pub fn renew(db: &Connection, action: &str) -> Result<Value> {
             ensure!(account::guarded(db)?, "Create the administrator's account first");
             let key = account::token()?;
             db.execute("INSERT OR REPLACE INTO options(name,value) VALUES('request_key',?)", [digest(&key)?])?;
+            logs::add(db, "Created a new request key")?;
             Ok(json!({"key":key}))
         }
         "off" => {
             db.execute("DELETE FROM options WHERE name='request_key'", [])?;
+            logs::add(db, "Switched off the request key")?;
             Ok(json!({"message":"The request key no longer works"}))
         }
         _ => bail!("Choose new or off"),
@@ -64,6 +66,10 @@ pub fn http(req: &mut server::Request, db: &mut Connection, url: &str, base: &st
         }
         Err(e) => {
             let (code, text, wait) = failure(&e);
+            // A wrong key was noted with its address.
+            if !matches!(code, 401 | 404) {
+                logs::request(db, "a request of another program", &e, false);
+            }
             (code, json!({"error":text}).to_string().into_bytes(), "application/json", wait)
         }
     };
@@ -87,7 +93,6 @@ fn failure(e: &anyhow::Error) -> (u16, String, Option<i64>) {
         return (404, "This title was not found".into(), None);
     }
     if e.downcast_ref::<rusqlite::Error>().is_some() || e.downcast_ref::<std::io::Error>().is_some() || e.downcast_ref::<serde_json::Error>().is_some() {
-        eprintln!("Request API failed. {}", logs::redact(&text));
         return (500, "Slayarr could not carry this out".into(), None);
     }
     // This person has used up what they may do, or TMDB is paused or over its limit.
@@ -122,6 +127,7 @@ fn answer(req: &mut server::Request, db: &mut Connection, url: &str) -> Result<R
     }
     let given = headers("x-api-key");
     if given.len() != 1 || !opens(db, given[0])? {
+        logs::trouble(db, &format!("Refused a request for titles from {} without a valid request key", req.peer()));
         return fault(401, "A request key is required");
     }
     let json = headers("content-type").iter().any(|t| t.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("application/json"));

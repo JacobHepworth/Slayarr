@@ -761,6 +761,9 @@ fn ask(db: &mut Connection, person: i64, f: &Fields) -> Result<Value> {
         tx.execute("INSERT INTO request_days(request,first,home) VALUES(?,?,?)", params![id, first, home])?;
     }
     let trusted = person == 0 || tx.query_row("SELECT auto OR admin FROM accounts WHERE id=?", [person], |r| r.get(0))?;
+    let (name, row) = (who_is(&tx, person)?, list(&tx, Some(person))?.into_iter().find(|r| r["id"] == id).context("The request is gone")?);
+    // What people write in the note is between them and the administrator.
+    log(&tx, &format!("Request {id}: {}", sentence(&name, &row)))?;
     tx.commit()?;
     // Better quality without a profile is a question to the administrator.
     let ready = action != "upgrade" || profile.is_some();
@@ -769,18 +772,28 @@ fn ask(db: &mut Connection, person: i64, f: &Fields) -> Result<Value> {
         && let Err(e) = decide(db, id, if action == "fix" { "replace" } else { "approve" }, &Fields::new())
     {
         // It waits for the administrator instead.
-        log(db, &format!("Request {id} could not be approved by itself. {}", logs::redact(&e.to_string())))?;
+        log(db, &format!("{} could not be approved by itself. {}", named(db, id)?, logs::redact(&e.to_string())))?;
     }
     let row = list(db, Some(person))?.into_iter().find(|r| r["id"] == id).context("The request is gone")?;
     // An administrator needs no word of what they asked for themselves.
     if person > 0 && !db.query_row("SELECT admin FROM accounts WHERE id=?", [person], |r| r.get::<_, bool>(0))? {
-        let name: String = db.query_row("SELECT name FROM people WHERE id=?", [person], |r| r.get(0))?;
         tell(db, &name, &row, item, tmdb)?;
     }
     Ok(json!({"request":row}))
 }
-/// Tells the bell and the connections about a new request, in one sentence.
-fn tell(db: &Connection, name: &str, row: &Value, item: Option<i64>, tmdb: Option<i64>) -> Result<()> {
+fn who_is(db: &Connection, person: i64) -> Result<String> {
+    if person == 0 {
+        return Ok("Administrator".into());
+    }
+    Ok(db.query_row("SELECT name FROM people WHERE id=?", [person], |r| r.get(0)).optional()?.unwrap_or_else(|| "Somebody".into()))
+}
+/// A request and its title, for the log.
+fn named(db: &Connection, id: i64) -> Result<String> {
+    let title: Option<String> = db.prepare_cached("SELECT title FROM requests WHERE id=?")?.query_row([id], |r| r.get(0)).optional()?;
+    Ok(format!("Request {id} for {}", title.unwrap_or_else(|| "a title".into())))
+}
+/// Who asked for what.
+fn sentence(name: &str, row: &Value) -> String {
     let text = |k: &str| row[k].as_str().unwrap_or_default();
     let season = |n: i64| if n == 0 { "Specials".to_owned() } else { format!("Season {n}") };
     let mut title = text("title").to_owned();
@@ -800,11 +813,16 @@ fn tell(db: &Connection, name: &str, row: &Value, item: Option<i64>, tmdb: Optio
         "subtitles" => "the subtitles of ",
         _ => "",
     };
-    let mut message = match text("action") {
+    match text("action") {
         "fix" => format!("{name} reported a problem with {problem}{title}"),
         "upgrade" => format!("{name} asked for better quality of {title}"),
         _ => format!("{name} asked for {title}"),
-    };
+    }
+}
+/// Tells the bell and the connections about a new request, in one sentence.
+fn tell(db: &Connection, name: &str, row: &Value, item: Option<i64>, tmdb: Option<i64>) -> Result<()> {
+    let text = |k: &str| row[k].as_str().unwrap_or_default();
+    let mut message = sentence(name, row);
     let note = text("note").split_whitespace().collect::<Vec<_>>().join(" ");
     if !note.is_empty() {
         message += &format!(". “{note}”");
@@ -884,8 +902,10 @@ pub fn portal(db: &mut Connection, who: Access, route: &str, f: &Fields, cookies
         "request" => ask(db, person, f),
         "mine" => Ok(json!({"items":list(db, Some(person))?,"limits":usage(db, person)?})),
         "withdraw" => {
+            let about = named(db, number("id").unwrap_or(0))?;
             let gone = db.execute("DELETE FROM requests WHERE id=? AND person=? AND state='pending'", params![number("id"), person])?;
             must(gone == 1, 404, "Not found among your open requests")?;
+            log(db, &format!("{about} was withdrawn by {}", who_is(db, person)?))?;
             Ok(json!({"message":"Request withdrawn"}))
         }
         "password" => {
@@ -894,6 +914,7 @@ pub fn portal(db: &mut Connection, who: Access, route: &str, f: &Fields, cookies
             let whole = |k: &str| f.get(k).map_or("", String::as_str);
             account::change_password(db, person, whole("current"), whole("password"))?;
             account::sign_out(db, person, Some(cookies))?;
+            log(db, &format!("{} changed their password", who_is(db, person)?))?;
             Ok(json!({"message":"Password changed"}))
         }
         _ => bail!("Unknown request"),
@@ -1180,7 +1201,7 @@ fn decide(db: &mut Connection, id: i64, decision: &str, f: &Fields) -> Result<()
     match done {
         Ok(item) => {
             db.execute("UPDATE requests SET state=?,reply=?,item=? WHERE id=?", params![end, reply, item, id])?;
-            log(db, &format!("Request {id} was {}", if decision == "replace" { "answered with a new file" } else { end }))
+            log(db, &format!("{} was {}", named(db, id)?, if decision == "replace" { "answered with a new file" } else { end }))
         }
         Err(e) => {
             db.execute("UPDATE requests SET state='pending' WHERE id=?", [id])?;
@@ -1266,6 +1287,7 @@ pub fn join(db: &Connection, jellyfin: &str, name: &str) -> Result<bool> {
     must(!taken, 409, &format!("There is already an account named {name}. If it is the same person, the administrator can enter the Jellyfin user ID {jellyfin} for it under Requests → Users."))?;
     let id = account::create(&tx, name, None, false, true)?;
     tx.execute("INSERT INTO person_details(person,tags,jellyfin) VALUES(?,?,?)", params![id, tags::store([tags::personal(&tx, name)?]), jellyfin])?;
+    log(&tx, &format!("Added the user {name} from the media server"))?;
     tx.commit()?;
     Ok(true)
 }
@@ -1322,6 +1344,7 @@ fn edit_people(db: &Connection, f: &Fields) -> Result<Value> {
     account::settle(&tx)?;
     // Whoever is no administrator any more gets a tag, as in the window of one user.
     settle(&tx)?;
+    log(&tx, &format!("Updated {} users", all.len()))?;
     tx.commit()?;
     Ok(json!({"message":"Users updated"}))
 }
@@ -1371,6 +1394,7 @@ fn save_person(db: &Connection, f: &Fields) -> Result<Value> {
         ensure!(other.is_none(), "This Jellyfin user belongs to {}", other.unwrap_or_default());
         tx.execute("UPDATE person_details SET jellyfin=? WHERE person=?", params![link, id])?;
     }
+    log(&tx, &format!("Saved the user {name}"))?;
     tx.commit()?;
     Ok(json!({"id":id,"message":"User saved"}))
 }
@@ -1399,10 +1423,13 @@ pub fn manage(db: &mut Connection, path: &str, f: &Fields) -> Result<Value> {
             ensure!(r.item.is_some(), "This title is no longer in the library");
             let ready = r.kind != "movie" || out(db, r.item.unwrap_or(0))?;
             add(db, &r, &Fields::from([("now".into(), "1".into())]), &[])?;
+            log(db, &format!("{} is downloaded now", named(db, id()?)?))?;
             Ok(json!({"message":if ready { "Slayarr is looking for it" } else { "Slayarr downloads it as soon as it is out" }}))
         }
         "delete-request" => {
+            let about = named(db, id()?)?;
             ensure!(db.execute("DELETE FROM requests WHERE id=? AND state<>'working'", [id()?])? == 1, "This request is gone");
+            log(db, &format!("{about} was deleted"))?;
             Ok(json!({"message":"Request removed"}))
         }
         "people" => catalog::json_rows(
@@ -1416,7 +1443,9 @@ pub fn manage(db: &mut Connection, path: &str, f: &Fields) -> Result<Value> {
         "save-person" => save_person(db, f),
         "delete-person" => {
             let tx = writing(db)?;
+            let name = who_is(&tx, id()?)?;
             ensure!(tx.execute("DELETE FROM people WHERE id=?", [id()?])? == 1, "Unknown person");
+            log(&tx, &format!("Removed the user {name}"))?;
             account::settle(&tx)?;
             tx.commit()?;
             Ok(json!({"message":"User removed"}))
@@ -1426,6 +1455,7 @@ pub fn manage(db: &mut Connection, path: &str, f: &Fields) -> Result<Value> {
             let all = several(f)?;
             let tx = writing(db)?;
             for id in &all {
+                log(&tx, &format!("Removed the user {}", who_is(&tx, *id)?))?;
                 tx.execute("DELETE FROM people WHERE id=?", [id])?;
             }
             account::settle(&tx)?;
@@ -1485,6 +1515,7 @@ pub fn manage(db: &mut Connection, path: &str, f: &Fields) -> Result<Value> {
                     tx.execute("INSERT OR REPLACE INTO options(name,value) VALUES(?,?)", params![format!("request_{name}"), value])?;
                 }
             }
+            log(&tx, "Saved the request settings")?;
             tx.commit()?;
             Ok(json!({"message":"Request settings saved"}))
         }

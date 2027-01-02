@@ -119,7 +119,7 @@ pub fn log(db: &Connection, f: &Fields) -> Result<Value> {
     let up = f.get("sortDirection").is_some_and(|v| v.eq_ignore_ascii_case("ascending"));
     // A task that failed is an error. Anything else that didn't work out is a warning.
     const LEVEL: &str = "CASE WHEN note LIKE '% failed • %' OR note LIKE '%error • %' THEN 'error'
-        WHEN note LIKE '%fail%' OR note LIKE 'could not %' OR note LIKE 'unable to %' OR note LIKE '% was not %' OR note LIKE '% could not be %' THEN 'warn' ELSE 'info' END";
+        WHEN note LIKE '%fail%' OR note LIKE 'could not %' OR note LIKE 'unable to %' OR note LIKE 'imported any available %' OR note LIKE '% was not %' OR note LIKE '% could not be %' THEN 'warn' ELSE 'info' END";
     // A level includes everything that is more serious.
     let only = match f.get("level").map(String::as_str) {
         Some("fatal") => "0".into(),

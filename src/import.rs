@@ -524,6 +524,7 @@ fn link_row(
     }
     if here {
         adopt(db, kind, &mids, &home, &src, from.grade.quality, &body)?;
+        logs::add(db, &format!("Matched {} in its folder", src.display()))?;
         return Ok(format!("Matched {} in its folder", src.display()));
     }
     let target = |video: &Path| -> Result<PathBuf> {
@@ -661,6 +662,10 @@ fn link_row(
             }
         }
     }
+    for (path, _) in &recycled {
+        logs::add(db, &format!("Recycled {}, which was replaced", path.display()))?;
+    }
+    logs::add(db, &format!("Imported {} to {}", src.display(), dest.display()))?;
     let replaced: Vec<_> = gone.drain(..).zip(recycled).filter_map(|(gone, (_, saved))| Some((gone?, saved))).collect();
     notices::imported(db, &notices::Import { mids: &mids, job, source: &src, destination: &dest, replaced: &replaced });
     Ok(format!(

@@ -364,10 +364,17 @@ pub fn authorized(db: &Connection, cookies: &str, https: bool) -> Result<(Access
     Ok((access, Some(cookie(id, remember, https))))
 }
 /// Ends the session of this cookie. Returns the ID token it was started with, if any.
-pub fn end(db: &Connection, cookies: &str) -> Result<Option<String>> {
+pub fn end(db: &Connection, cookies: &str, who: &str) -> Result<Option<String>> {
     let Some(id) = session_id(cookies) else {
         return Ok(None);
     };
+    let name = db
+        .prepare_cached("SELECT coalesce(p.name,substr(s.owner,instr(s.owner,':')+1)) FROM sessions s LEFT JOIN people p ON s.owner='person:'||p.id WHERE s.id=?")?
+        .query_row([digest(id)?.as_slice()], |r| r.get::<_, String>(0))
+        .optional()?;
+    if let Some(name) = name {
+        logs::add(db, &format!("{name} signed out from {who}"))?;
+    }
     let token = db
         .query_row("DELETE FROM sessions WHERE id=? RETURNING id_token", [digest(id)?.as_slice()], |r| {
             r.get::<_, String>(0)
@@ -406,7 +413,10 @@ fn first(db: &Connection, f: &Fields, cookies: &str, access: Access, who: &str) 
     ensure!(!ready(db)?, LATE);
     if !access.admin() && needs_code(db)? {
         let guess = Guess::new(who, "")?;
-        ensure!(owns(get("code"))?, "This is not the code from the container's log");
+        if !owns(get("code"))? {
+            logs::trouble(db, &format!("Creating the administrator failed with a wrong code from {who}"));
+            bail!("This is not the code from the container's log");
+        }
         guess.forgive()?;
     }
     let own = get("kind").is_empty();
@@ -432,13 +442,21 @@ fn first(db: &Connection, f: &Fields, cookies: &str, access: Access, who: &str) 
 }
 /// Signs in with a name and a password: those of an account here, or else those at the media server.
 fn sign_in(db: &Connection, name: &str, password: &str, who: &str) -> Result<i64> {
+    let guess = Guess::new(who, name).inspect_err(|_| logs::trouble(db, &format!("Sign-in failed too often from {who}")))?;
+    sign_in_as(db, name, password, guess).inspect_err(|e| {
+        let short: String = name.chars().take(64).collect();
+        let why = if e.to_string() == REFUSED { String::new() } else { format!(". {e}") };
+        logs::trouble(db, &format!("Sign-in failed for {short} from {who}{why}"));
+    })
+}
+const REFUSED: &str = "Sign-in failed";
+fn sign_in_as(db: &Connection, name: &str, password: &str, guess: Guess) -> Result<i64> {
     struct Known {
         id: i64,
         salt: Vec<u8>,
         hash: Vec<u8>,
         here: bool,
     }
-    let guess = Guess::new(who, name)?;
     // Someone from the media server whom only the request API knows so far has no password here either.
     let known = db
         .prepare_cached("SELECT p.id,p.salt,p.verifier,a.here OR a.own=0 AND EXISTS(SELECT 1 FROM person_details d WHERE d.person=p.id AND d.jellyfin IS NOT NULL) FROM people p JOIN accounts a ON a.id=p.id WHERE p.name=?")?
@@ -450,9 +468,9 @@ fn sign_in(db: &Connection, name: &str, password: &str, who: &str) -> Result<i64
     let id = match own {
         Some(k) if equal(&hash, &k.hash) => k.id,
         // A password for an account of Slayarr's own never leaves it.
-        _ if known.as_ref().is_some_and(|k| !k.here) => bail!("Sign-in failed"),
+        _ if known.as_ref().is_some_and(|k| !k.here) => bail!(REFUSED),
         _ => match household::password(db, name, password) {
-            Ok(id) => id.context("Sign-in failed")?,
+            Ok(id) => id.context(REFUSED)?,
             Err(e) => {
                 if own.is_none() {
                     guess.forgive()?;
@@ -473,7 +491,7 @@ pub fn process(db: &Connection, route: &str, fields: &Fields, access: Access, co
     let get = |k: &str| fields.get(k).map_or("", String::as_str);
     match route {
         "session-end" => {
-            end(db, cookies)?;
+            end(db, cookies, who)?;
             Ok((json!({"signedOut":true}), Some(signed_out(https))))
         }
         "setup" => {
@@ -500,6 +518,7 @@ pub fn process(db: &Connection, route: &str, fields: &Fields, access: Access, co
             if s.recovery.is_none() {
                 let code = code()?;
                 println!("Somebody asked to set a new password. This code allows it once, within 15 minutes: {code}");
+                logs::add(db, &format!("Somebody at {who} asked to set a new password"))?;
                 s.recovery = Some((code, Instant::now() + Duration::from_secs(900)));
             }
             Ok((json!({"expiresIn":900}), None))
@@ -508,7 +527,10 @@ pub fn process(db: &Connection, route: &str, fields: &Fields, access: Access, co
             ensure!(get("password") == get("passwordConfirmation"), "The passwords must match");
             let guess = Guess::new(who, "")?;
             let right = state()?.recovery.as_ref().is_some_and(|(code, _)| equal(code.as_bytes(), get("token").trim().as_bytes()));
-            ensure!(right, "This code is wrong or no longer valid");
+            if !right {
+                logs::trouble(db, &format!("Setting a new password failed with a wrong code from {who}"));
+                bail!("This code is wrong or no longer valid");
+            }
             guess.forgive()?;
             let (name, seal) = (get("username").trim(), seal(get("password"))?);
             let tx = writing(db)?;

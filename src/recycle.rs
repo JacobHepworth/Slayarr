@@ -86,7 +86,6 @@ pub fn remove(
         .map_err(|_| anyhow::anyhow!("Media operation interrupted"))?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut moves = Vec::new();
-    let mut videos = 0;
     for raw in selection(&tx, kind, &ids)? {
         ensure!(files::video(Path::new(&raw)), "Only managed videos can be recycled");
         let there = !absent(Path::new(&raw));
@@ -96,7 +95,6 @@ pub fn remove(
                 return Err(Status(409, format!("The root folder {} is missing or empty. Reconnect its drive before deleting files.", root.display())).into());
             }
         }
-        videos += 1;
         let gone = notices::before_removal(&tx, &raw);
         if let Some(facts) = history::facts(&tx, &raw)? {
             facts.deleted(&tx, "Manual")?;
@@ -113,17 +111,15 @@ pub fn remove(
                 moves.push(plan(&tx, kind, &extra)?);
             }
             tx.execute("DELETE FROM extras WHERE path=?", [&extra])?;
+            logs::add(&tx, &format!("Recycled {extra}"))?;
         }
         tx.execute("UPDATE media SET monitored=0 WHERE path=? AND EXISTS(SELECT 1 FROM options WHERE name='unmonitor_'||media.kind AND value='1')",[&raw])?;
         tx.execute("UPDATE media SET path=NULL,quality=-1 WHERE path=?",[&raw])?;
         if let Some(gone) = gone {
             notices::removed(&tx, &gone, "manual");
         }
+        logs::add(&tx, &if there { format!("Recycled {raw}") } else { format!("Removed {raw} from the library, because the file is gone") })?;
     }
-    tx.execute(
-        "INSERT INTO events(note) VALUES(?)",
-        [format!("Recycled {videos} video files")],
-    )?;
     finish(tx, &moves)?;
     Ok((Value::Null, if version == "v5" { 204 } else { 200 }))
 }
@@ -171,6 +167,9 @@ pub fn clean(db: &mut Connection) -> Result<usize> {
             }
             Err(e) => failure = Some(e.context(format!("Could not delete {}", saved.display()))),
         }
+    }
+    if deleted > 0 {
+        logs::add(db, &format!("Deleted {deleted} files that were recycled more than {days} days ago"))?;
     }
     failure.map_or(Ok(deleted), Err)
 }
@@ -239,10 +238,7 @@ pub fn restore(db: &mut Connection, id: i64) -> Result<()> {
     );
     tx.execute("INSERT OR REPLACE INTO file_attributes(path,quality,body) SELECT path,quality,body FROM recycled_files WHERE id=? AND body IS NOT NULL",[id])?;
     tx.execute("DELETE FROM recycled_files WHERE id=?", [id])?;
-    tx.execute(
-        "INSERT INTO events(note) VALUES('Restored a recycled video')",
-        [],
-    )?;
+    logs::add(&tx, &format!("Restored {raw} from the recycle bin"))?;
     relocate(&saved, &target)?;
     if let Err(e) = tx.commit() {
         relocate(&target, &saved).context("Restored file needs a manual rescan")?;

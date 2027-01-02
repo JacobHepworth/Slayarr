@@ -316,6 +316,7 @@ pub struct Source {
     last: Option<trackers::Last>,
     /// One of Prowlarr's trackers, or why it can't be used.
     tracker: Option<Result<site::Source>>,
+    pub budget: std::sync::Arc<limits::Budget>,
 }
 /// Whether searches use IMDb and TheTVDB IDs. They do until the person switches it off.
 pub fn by_id(db: &Connection) -> Result<bool> {
@@ -346,8 +347,8 @@ fn silent(url: &str, failed: bool) -> bool {
     }
     all.get(url).is_some_and(|t| t.elapsed() < Duration::from_secs(3600))
 }
-/// The releases of one question, page by page, and whether every page could be read.
-fn pages(ask: impl Fn(&Fields) -> Result<(Vec<Value>, bool)>, f: &Fields, size: Option<usize>, most: usize, last: Option<&trackers::Last>, recent: bool) -> (Vec<Value>, bool) {
+/// The releases of one question, page by page, and why a page could not be read.
+fn pages(ask: impl Fn(&Fields) -> Result<(Vec<Value>, bool)>, f: &Fields, size: Option<usize>, most: usize, last: Option<&trackers::Last>, recent: bool) -> (Vec<Value>, Option<anyhow::Error>) {
     let mut out = vec![];
     let mut f = f.clone();
     for page in 0..most {
@@ -355,7 +356,12 @@ fn pages(ask: impl Fn(&Fields) -> Result<(Vec<Value>, bool)>, f: &Fields, size: 
             f.insert("offset".into(), (page * size).to_string());
             f.insert("limit".into(), size.to_string());
         }
-        let Ok((rows, full)) = ask(&f) else { return (out, false) };
+        let (rows, full) = match ask(&f) {
+            Ok(found) => found,
+            // What came before the limit counts.
+            Err(e) if e.is::<limits::Reached>() => break,
+            Err(e) => return (out, Some(e)),
+        };
         let before = out.len();
         let done = size.is_none() || !full || trackers::enough(recent, last, &rows, before + rows.len());
         // A site that ignores the offset gives the same page again.
@@ -365,17 +371,17 @@ fn pages(ask: impl Fn(&Fields) -> Result<(Vec<Value>, bool)>, f: &Fields, size: 
             break;
         }
     }
-    (out, true)
+    (out, None)
 }
 /// A question typed on the search page, or sent by Prowlarr's API.
 pub fn query(db: &Connection, f: &Fields, mode: &str) -> Result<Value> {
     ask(db, f, true, &[trackers::Criteria::typed(f.get("q").map_or("", String::as_str))], mode)
 }
-/// The indexers that were asked for as many single episodes in the last 24 hours as they may be, and those
-/// in `packs`, as ",1,2,".
+/// The indexers that were asked for as many single episodes in the last 24 hours as they may be, those that
+/// reached their query limit, and those in `packs`, as ",1,2,".
 pub fn spent(db: &Connection, packs: &[i64]) -> Result<String> {
     Ok(db
-        .prepare_cached("SELECT coalesce(','||group_concat(source)||',','') FROM (SELECT value AS source FROM json_each(?) UNION SELECT l.source FROM episode_limits l WHERE l.most>0 AND (SELECT count(*) FROM episode_searches s WHERE s.source=l.source AND s.stamp>unixepoch()-86400)>=l.most)")?
+        .prepare_cached("SELECT coalesce(','||group_concat(source)||',','') FROM (SELECT value AS source FROM json_each(?) UNION SELECT l.source FROM episode_limits l WHERE l.most>0 AND (SELECT count(*) FROM episode_searches s WHERE s.source=l.source AND s.stamp>unixepoch()-86400)>=l.most UNION SELECT source FROM indexer_usage WHERE queries>0 AND asked>=queries)")?
         .query_row([json!(packs).to_string()], |r| r.get(0))?)
 }
 /// Whether an indexer for series can still be asked for a single episode.
@@ -411,6 +417,7 @@ pub fn ask(db: &Connection, f: &Fields, generic: bool, about: &[trackers::Criter
                 settings: trackers::row(r, 6)?,
                 last: None,
                 tracker: None,
+                budget: Default::default(),
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -439,6 +446,19 @@ pub fn ask(db: &Connection, f: &Fields, generic: bool, about: &[trackers::Criter
         }
         true
     });
+    // One that reached its limit is left out. That is no failure.
+    let mut limited = vec![];
+    let mut open = vec![];
+    for mut p in sources {
+        match limits::budget(db, p.id)? {
+            Some(budget) => {
+                p.budget = budget.into();
+                open.push(p);
+            }
+            None => limited.push(p.name),
+        }
+    }
+    let mut sources = open;
     if f.contains_key("target_counts") {
         db.execute("DELETE FROM episode_searches WHERE stamp<=unixepoch()-86400", [])?;
         for p in &sources {
@@ -452,6 +472,9 @@ pub fn ask(db: &Connection, f: &Fields, generic: bool, about: &[trackers::Criter
     for source in &mut sources {
         // One that can't be loaded is reported as failed, like one that doesn't answer.
         source.tracker = if source.settings.is_some() { None } else { site::load(db, &source.name).transpose() };
+        if let Some(Ok(tracker)) = &mut source.tracker {
+            tracker.budget = source.budget.clone();
+        }
         if recent || mode == "rss" {
             source.last = trackers::last(db, &source.name)?;
             if let Some(s) = &mut source.settings {
@@ -465,7 +488,10 @@ pub fn ask(db: &Connection, f: &Fields, generic: bool, about: &[trackers::Criter
         {
             match caps(db, &source.name) {
                 Ok(found) => source.capabilities = Some(found.to_string()),
-                Err(_) => _ = silent(&source.url, plain),
+                Err(e) => {
+                    logs::trouble(db, &format!("Asking the indexer {} what it can do failed, so the usual is assumed. {e:#}", source.name));
+                    silent(&source.url, plain);
+                }
             }
         }
         if let Some(Ok(tracker)) = &source.tracker {
@@ -479,14 +505,14 @@ pub fn ask(db: &Connection, f: &Fields, generic: bool, about: &[trackers::Criter
             let handles = group
                 .iter()
                 .map(|source| {
-                    let Source { name, url, id, categories, capabilities: cap, port, settings, last, tracker } = source;
+                    let Source { name, url, id, categories, capabilities: cap, port, settings, last, tracker, budget } = source;
                     if let Some(s) = settings.as_ref().filter(|s| !s.kind.newznab()) {
                         let handle = scope.spawn(move || {
                             let start = std::time::Instant::now();
                             let (rows, failure) = trackers::run(source, s, about);
-                            (start.elapsed().as_millis() as i64, rows, failure.is_none())
+                            (start.elapsed().as_millis() as i64, rows, failure)
                         });
-                        return (name, *id, settings, false, handle);
+                        return (name, *id, settings, budget, false, handle);
                     }
                     let mut params = f.clone();
                     for own in ["target_standard", "target_anime", "target_spent", "target_counts"] {
@@ -603,6 +629,7 @@ pub fn ask(db: &Connection, f: &Fields, generic: bool, about: &[trackers::Criter
                         name,
                         *id,
                         settings,
+                        budget,
                         matches!(tracker, Some(Ok(_))),
                         scope.spawn(move || {
                             let start = std::time::Instant::now();
@@ -617,6 +644,7 @@ pub fn ask(db: &Connection, f: &Fields, generic: bool, about: &[trackers::Criter
                                     Some(Ok(tracker)) => tracker.search(f),
                                     Some(Err(e)) => bail!("{e}"),
                                     None => {
+                                        budget.take()?;
                                         let rows = feed(&xml(*port, url, f)?, name)?;
                                         let full = size.is_some_and(|n| rows.len() >= n);
                                         Ok((rows, full))
@@ -627,12 +655,12 @@ pub fn ask(db: &Connection, f: &Fields, generic: bool, about: &[trackers::Criter
                                 let most = if paging && (mode == "rss" || settings.is_some() || words(f)) { PAGES } else { 1 };
                                 pages(fetch, f, size.filter(|_| !own), most, last.as_ref(), mode == "rss")
                             };
-                            let (mut rows, mut ok) = (vec![], true);
+                            let (mut rows, mut failure) = (vec![], None);
                             for questions in [&first, &later] {
                                 for f in questions {
-                                    if ok {
-                                        let (found, fine) = ask(f);
-                                        ok = fine;
+                                    if failure.is_none() {
+                                        let (found, why) = ask(f);
+                                        failure = why;
                                         rows.extend(found);
                                     }
                                 }
@@ -640,18 +668,20 @@ pub fn ask(db: &Connection, f: &Fields, generic: bool, about: &[trackers::Criter
                                     break;
                                 }
                             }
-                            (start.elapsed().as_millis() as i64, rows, ok)
+                            (start.elapsed().as_millis() as i64, rows, failure)
                         }),
                     )
                 })
                 .collect::<Vec<_>>();
             handles
                 .into_iter()
-                .map(|(n, id, s, special, h)| (n, id, s, special, h.join().unwrap_or((0, vec![], false))))
+                .map(|(n, id, s, b, special, h)| (n, id, s, b, special, h.join().unwrap_or_else(|_| (0, vec![], Some(anyhow::anyhow!("Its answer could not be read"))))))
                 .collect::<Vec<_>>()
         });
         let tx = db.unchecked_transaction()?;
-        for (name, id, settings, special, (ms, rows, ok)) in batch {
+        for (name, id, settings, budget, special, (ms, rows, failure)) in batch {
+            limits::spend(&tx, id, budget)?;
+            let ok = failure.is_none();
             let hits = rows.len();
             if special {
                 site::keep_session(&tx, name)?;
@@ -674,6 +704,9 @@ pub fn ask(db: &Connection, f: &Fields, generic: bool, about: &[trackers::Criter
             if !ok {
                 errors.push(name);
             }
+            if let Some(e) = failure {
+                logs::trouble(&tx, &format!("Indexer {name} failed. {e:#}"));
+            }
             tx.execute("INSERT INTO metrics VALUES(?,1,1-?,?,?,CURRENT_TIMESTAMP,?) ON CONFLICT(provider) DO UPDATE SET calls=calls+1,failed=failed+excluded.failed,results=results+excluded.results,elapsed=elapsed+excluded.elapsed,last_run=excluded.last_run,last_ok=excluded.last_ok",params![name,ok,hits,ms,ok])?;
             tx.execute(
                 "INSERT OR IGNORE INTO indexer_policy(source) VALUES(?)",
@@ -685,12 +718,13 @@ pub fn ask(db: &Connection, f: &Fields, generic: bool, about: &[trackers::Criter
                 params![name, ok, ms, hits, mode],
             )?;
         }
+        logs::flush(&tx);
         tx.commit()?;
     }
     results.sort_by_key(|v| {
         std::cmp::Reverse(v["quality"].as_i64().map_or(-1, |q| grade::order(q)))
     });
-    Ok(json!({"items":results,"errors":errors,"sources":sources.len()}))
+    Ok(json!({"items":results,"errors":errors,"limited":limited,"sources":sources.len()}))
 }
 /// Torrent or Usenet as far as a feed entry says, or nothing when it does not.
 pub fn protocol(url: &str, mime: &str) -> &'static str {
@@ -779,6 +813,9 @@ pub fn proxy(db: &Connection, id: i64, query: &str) -> Result<String> {
     let url:String=db.query_row("SELECT url FROM providers p JOIN api_ids a ON a.domain='indexer' AND a.label=p.name WHERE a.id=? AND p.enabled=1",[id],|r|r.get(0))?;
     let name = name_for(db, id)?;
     ensure!(site::load(db, &name)?.is_none(), "Only plain feeds can be passed on. Search this indexer in Slayarr.");
+    if form_urlencoded::parse(query.as_bytes()).all(|(k, v)| k != "t" || v != "caps") {
+        limits::query(db, id)?;
+    }
     let raw = xml(
         indexer_proxy::port(db, &name)?,
         &url,
@@ -1306,6 +1343,7 @@ pub fn attachment(db: &Connection, url: &str) -> Result<(Vec<u8>, &'static str, 
         .context("Missing link")?
         .1;
     let (url, name) = cached_download(db, id, &token)?;
+    limits::grab(db, id)?;
     let port = indexer_proxy::port(db, &name)?;
     let bytes = match site::load(db, &name)?.map(|t| t.payload(&url)).transpose()? {
         Some(site::Payload::File(file)) => file,

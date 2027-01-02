@@ -283,7 +283,7 @@ fn image(db: &Connection, key: String, file: Option<PathBuf>) -> Result<(Vec<u8>
         // Images on disk need no second copy in memory.
         match keep(file, &data) {
             Ok(()) => return Ok((data, content)),
-            Err(e) => eprintln!("Could not store artwork. {e}"),
+            Err(e) => logs::trouble(db, &format!("Could not store artwork. {e}")),
         }
     }
     let mut cache = CACHE

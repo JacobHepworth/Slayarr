@@ -531,6 +531,18 @@ pub fn renamed(db: &Connection, files: &[(i64, String, String)]) {
 }
 /// `how` is "manual", "list" or "collection".
 pub fn added(db: &Connection, tv: bool, id: i64, how: &str) {
+    quietly(db, (|| {
+        let (title, folder) = if tv {
+            let name: String = db.query_row("SELECT label FROM api_ids WHERE domain='series' AND id=?", [id], |r| r.get(0))?;
+            let folder = folders::series(db, Path::new("media"), &name)?;
+            (name, folder)
+        } else {
+            let title = library::label(db, id)?;
+            let folder = folders::film(db, Path::new("media"), Some(id), &title)?;
+            (title, folder)
+        };
+        logs::add(db, &format!("Added {title} to the library in {}", folder.display()))
+    })());
     quietly(db, title_notice(db, "added", tv, id, |notice| {
         notice["addMethod"] = json!(how);
         let title = notice["media"]["title"].as_str().unwrap_or_default();

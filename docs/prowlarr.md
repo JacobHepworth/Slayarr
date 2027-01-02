@@ -23,6 +23,7 @@ In Slayarr, indexers belong to the application. You add one once, and choose wha
 - **Named types**, as Radarr, Sonarr and Prowlarr have them, with their usual address filled in. None is active until you add it with your own account.
 - **Definition files**, run by the Cardigann engine described below.
 - **Statistics, history and a search page** for all indexers.
+- **Limits for queries and grabs** of each indexer, by day or hour, under **Show Advanced** in its settings. An indexer that reached its query limit is left out until it may be asked again, and releases wait for the grab limit.
 - **Indexer proxies**, limited to an HTTP proxy on the same host. For anything else use the proxy under **Settings → General**.
 - **An API at `/prowlarr`**, for the parts that the web page uses. Programs written for Prowlarr are not expected to work with it.
 

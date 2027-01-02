@@ -255,7 +255,7 @@ const cats=el('input');cats.placeholder='Categories (IDs)';cats.value=sessionSto
 opts.append(source,mode,cats,button('Apply',render));$('panel').append(opts)
 if(!q)return
 note('Searching…');let r=await api('search',{title:q,t:mode.value,cat:cats.value,indexerIds:source.value});if(gen!==seq)return
-note(r.errors.length?'Failed indexers • '+r.errors.join(', '):r.items.length+' releases',!!r.errors.length)
+note([...r.errors.length?['Failed indexers • '+r.errors.join(', ')]:[],...r.limited.length?['Query limit reached • '+r.limited.join(', ')]:[],...r.errors.length?[]:[r.items.length+' releases']].join(' • '),!!(r.errors.length||r.limited.length))
 table(['Release','Indexer','Category','Flags','Seeders','Quality','Size','Automatic match','Action'],r.items,i=>[i.title,i.source,i.category||'—',i.flags||'—',i.seeders??'—',qualityName(i.quality),size(i.bytes),block('rowtext',i.match?el('span',i.match):'',i.reason?el('small',i.reason):badge('Score '+i.score+' · Formats '+i.customFormatScore+(i.delay?' · '+i.delay+' min':''),'good')),button('Grab',()=>grabFound(i))])
 }
 // Sends a release at once. The server asks back when something speaks against it.

@@ -196,6 +196,7 @@ fn sign_in(s: &Source) -> Result<()> {
         site::sign_out(&s.name);
         bail!("Sign-in failed for {}. Check the account.", s.name);
     }
+    logs::later(format!("Signed in to {}", s.name));
     Ok(())
 }
 /// What to look for besides the words.
@@ -233,7 +234,7 @@ pub fn search(s: &Source, t: &Tracker, f: &Fields) -> Result<(Vec<Value>, bool)>
     let result = ask(s, t, &q, &want);
     let found = match result {
         // A session may have ended. Sign in once more, unless the tracker refused.
-        Err(e) if matches!(t.api, Api::Gazelle(None) | Api::Avistaz | Api::SpeedApp) && !s.cookies().is_empty() && !e.is::<outbound::Refused>() => {
+        Err(e) if matches!(t.api, Api::Gazelle(None) | Api::Avistaz | Api::SpeedApp) && !s.cookies().is_empty() && !e.is::<outbound::Refused>() && !e.is::<limits::Reached>() => {
             site::sign_out(&s.name);
             ask(s, t, &q, &want)?
         }
@@ -246,9 +247,13 @@ pub fn search(s: &Source, t: &Tracker, f: &Fields) -> Result<(Vec<Value>, bool)>
 fn ask(s: &Source, t: &Tracker, q: &str, want: &Want) -> Result<Vec<Found>> {
     let base = s.base.as_str();
     let mut headers = headers(s, t)?;
-    let get = |url: String, headers: Vec<(String, String)>| s.send(&Ask { headers, ..Ask::get(&url) });
+    let get = |url: String, headers: Vec<(String, String)>| {
+        s.budget.take()?;
+        s.send(&Ask { headers, ..Ask::get(&url) })
+    };
     let post = |url: String, mut headers: Vec<(String, String)>, body: Value| {
         headers.extend([header("Content-Type", "application/json"), header("Accept", "application/json")]);
+        s.budget.take()?;
         s.send(&Ask { headers, body: Some(body.to_string()), ..Ask::get(&url) })?.json()
     };
     let rows = |v: &Value| v.as_array().cloned().unwrap_or_default();

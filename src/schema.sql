@@ -555,6 +555,20 @@ CREATE TRIGGER IF NOT EXISTS episode_limits_removed BEFORE DELETE ON providers B
  DELETE FROM episode_limits WHERE source=(SELECT id FROM api_ids WHERE domain='indexer' AND label=old.name);
  DELETE FROM episode_searches WHERE source=(SELECT id FROM api_ids WHERE domain='indexer' AND label=old.name);
 END;
+-- How many queries and grabs an indexer allows in so many seconds, where zero is no limit, and those it had.
+CREATE TABLE IF NOT EXISTS indexer_limits(source INTEGER PRIMARY KEY,queries INTEGER NOT NULL,grabs INTEGER NOT NULL,span INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS indexer_uses(source INTEGER NOT NULL,grab INTEGER NOT NULL,stamp INTEGER NOT NULL,times INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS indexer_uses_recent ON indexer_uses(source,grab,stamp);
+CREATE TRIGGER IF NOT EXISTS indexer_limits_removed BEFORE DELETE ON providers BEGIN
+ DELETE FROM indexer_limits WHERE source=(SELECT id FROM api_ids WHERE domain='indexer' AND label=old.name);
+ DELETE FROM indexer_uses WHERE source=(SELECT id FROM api_ids WHERE domain='indexer' AND label=old.name);
+END;
+DROP VIEW IF EXISTS indexer_usage;
+CREATE VIEW indexer_usage AS
+ SELECT a.id AS source,p.name,coalesce(l.queries,0) AS queries,coalesce(l.grabs,0) AS grabs,coalesce(l.span,86400) AS span,
+ (SELECT coalesce(sum(u.times),0) FROM indexer_uses u WHERE u.source=a.id AND u.grab=0 AND u.stamp>unixepoch()-coalesce(l.span,86400)) AS asked,
+ (SELECT coalesce(sum(u.times),0) FROM indexer_uses u WHERE u.source=a.id AND u.grab=1 AND u.stamp>unixepoch()-coalesce(l.span,86400)) AS grabbed
+ FROM providers p JOIN api_ids a ON a.domain='indexer' AND a.label=p.name LEFT JOIN indexer_limits l ON l.source=a.id;
 DROP VIEW IF EXISTS target_sources;
 CREATE VIEW target_sources AS
  SELECT t.id AS target,p.id AS source,p.name,p.enabled,p.seeders,coalesce(l.priority,p.priority) AS priority,

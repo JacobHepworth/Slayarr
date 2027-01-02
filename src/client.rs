@@ -313,11 +313,16 @@ pub fn send(db: &Connection, client: &str, id: i64) -> Result<String> {
             && db.prepare_cached("SELECT 1 FROM jobs WHERE id=? AND state='Queued'")?.exists([id])?,
         "Already submitted or awaiting confirmation"
     );
+    let source: Option<String> = db.prepare_cached("SELECT source FROM automation_jobs WHERE job=?")?.query_row([id], |r| r.get(0)).optional()?;
+    if let Some(indexer) = source.map(|s| limits::number(db, &s)).transpose()?.flatten() {
+        limits::grab(db, indexer)?;
+    }
     let fetched = if kind.protocol == "torrent" {
         torrent::prepare(db, id, &link)
     } else {
         torrent::nzb(db, id, &link).map(|payload| torrent::Fetched { payload, hash: String::new() })
     };
+    logs::flush(db);
     let torrent::Fetched { payload, hash } = match fetched {
         Ok(found) => found,
         Err(e) => return Err(unavailable(db, id, e)?),
@@ -402,6 +407,7 @@ pub fn send(db: &Connection, client: &str, id: i64) -> Result<String> {
             to.add(&order).map(Some)
         }
     };
+    logs::flush(db);
     match reply {
         Ok(Some(remote)) => {
             db.execute(
@@ -409,7 +415,7 @@ pub fn send(db: &Connection, client: &str, id: i64) -> Result<String> {
                 params![remote, id],
             )?;
             notices::grabbed(db, id);
-            Ok(format!("Sent job {id} to {}", clients::label(db, client)?))
+            Ok(format!("Sent job {id} to {}. {title}", clients::label(db, client)?))
         }
         // Certainly not in the client, so the release can be sent again.
         Err(e) if e.is::<outbound::Refused>() || e.is::<outbound::Cooling>() || e.is::<Rejected>() => {

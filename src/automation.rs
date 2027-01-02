@@ -1393,6 +1393,11 @@ pub fn dispatch(db: &Connection) -> Result<String> {
                 held += 1;
                 continue;
             }
+            if let Some(why) = limits::waits(db, &source)? {
+                held += 1;
+                say(&format!("{title} waits. {why}"))?;
+                continue;
+            }
             let fixed = (client != clients::ANY).then_some(client.as_str());
             let protocol = match (protocol.as_str(), fixed) {
                 ("", None) => "usenet",
@@ -1662,6 +1667,9 @@ pub fn start() -> Result<std::thread::JoinHandle<()>> {
                 }
                 if let Err(e) = recycle::clean(&mut db) {
                     let _ = event(&db, &format!("Old recycled files were not deleted • {e}"));
+                }
+                if let Err(e) = logs::trim(&db) {
+                    let _ = event(&db, &format!("Log cleanup failed • {e}"));
                 }
                 if let Err(e) = covers::sweep(&db) {
                     let _ = event(&db, &format!("Artwork cleanup failed • {e}"));

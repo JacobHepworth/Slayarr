@@ -1396,6 +1396,9 @@ pub fn run(source: &Source, s: &Settings, all: &[Criteria]) -> (Vec<Value>, Opti
                 let mut next = Some(first.clone());
                 let (mut page, mut count) = (0, 0);
                 while let Some(ask) = next.take() {
+                    if source.budget.take().is_err() {
+                        return (out, None);
+                    }
                     let rows = match fetch(s, source.port, &ask, false) {
                         Ok(rows) => rows,
                         Err(e) => return (out, Some(e)),

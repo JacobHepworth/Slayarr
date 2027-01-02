@@ -438,10 +438,10 @@ impl Client {
         }
         if limits != json!({}) {
             limits["ids"] = json!([hash]);
-            let _ = self.transmission("torrent-set", limits);
+            logs::attempt("Setting the seed goal in Transmission", self.transmission("torrent-set", limits));
         }
         if self.first(order) {
-            let _ = self.transmission("queue-move-top", json!({"ids":[hash]}));
+            logs::attempt("Setting the priority in Transmission", self.transmission("queue-move-top", json!({"ids":[hash]})));
         }
         Ok(order.hash.to_owned())
     }
@@ -580,14 +580,14 @@ impl Client {
         let hash = done.as_str().filter(|h| !h.is_empty()).ok_or_else(|| outbound::refused("Deluge failed to add the torrent"))?;
         // The torrent is accepted at this point. The rest is best effort.
         if let Some(ratio) = order.ratio {
-            let _ = self.deluge("core.set_torrent_options", json!([[hash], {"stop_ratio":ratio,"stop_at_ratio":1}]));
+            logs::attempt("Setting the seed goal in Deluge", self.deluge("core.set_torrent_options", json!([[hash], {"stop_ratio":ratio,"stop_at_ratio":1}])));
         }
         let category = self.of(order.group, "category");
         if !category.is_empty() {
-            let _ = self.deluge("label.set_torrent", json!([hash, category]));
+            logs::attempt("Setting the label in Deluge", self.deluge("label.set_torrent", json!([hash, category])));
         }
         if self.first(order) {
-            let _ = self.deluge("core.queue_top", json!([[hash]]));
+            logs::attempt("Setting the priority in Deluge", self.deluge("core.queue_top", json!([[hash]])));
         }
         Ok(hash.to_uppercase())
     }
@@ -780,17 +780,17 @@ impl Client {
                     pairs.extend([("s", name), ("v", value.as_str())]);
                 }
             }
-            let _ = self.utorrent(&pairs, None);
+            logs::attempt("Setting the seed goal in uTorrent", self.utorrent(&pairs, None));
         }
         let category = self.of(order.group, "category");
         if !category.is_empty() {
-            let _ = self.utorrent(&[("action", "setprops"), ("hash", hash), ("s", "label"), ("v", category)], None);
+            logs::attempt("Setting the label in uTorrent", self.utorrent(&[("action", "setprops"), ("hash", hash), ("s", "label"), ("v", category)], None));
         }
         if self.first(order) {
-            let _ = self.utorrent(&[("action", "queuetop"), ("hash", hash)], None);
+            logs::attempt("Setting the priority in uTorrent", self.utorrent(&[("action", "queuetop"), ("hash", hash)], None));
         }
         let state = ["start", "forcestart", "pause", "stop"][self.number("state").clamp(0, 3) as usize];
-        let _ = self.utorrent(&[("action", state), ("hash", hash)], None);
+        logs::attempt("Setting the initial state in uTorrent", self.utorrent(&[("action", state), ("hash", hash)], None));
         Ok(hash.to_owned())
     }
     fn utorrent_items(&self) -> Result<Found> {
@@ -1272,7 +1272,7 @@ impl Client {
             change["stop_ratio"] = json!(ratio * 100.);
         }
         if change != json!({}) {
-            let _ = self.freebox(Request::new("PUT", self.at(&format!("/downloads/{}", http::segment(&id)))).json(&change));
+            logs::attempt("Setting the options of a download on the Freebox", self.freebox(Request::new("PUT", self.at(&format!("/downloads/{}", http::segment(&id)))).json(&change)));
         }
         Ok(id)
     }

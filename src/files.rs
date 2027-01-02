@@ -331,7 +331,15 @@ pub fn register_extra(db: &Connection, index: &resolve::Index, owners: &library:
     Ok(())
 }
 pub fn reconcile_extras(db: &Connection) -> Result<()> {
+    let last: i64 = db.query_row("SELECT coalesce(max(id),0) FROM extras", [], |r| r.get(0))?;
     db.execute_batch(include_str!("extras.sql"))?;
+    let new = db
+        .prepare_cached("SELECT kind,count(*) FROM extras WHERE id>? GROUP BY kind ORDER BY kind")?
+        .query_map([last], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (kind, n) in new {
+        logs::add(db, &format!("Found {n} new {kind} file{} in the library", if n == 1 { "" } else { "s" }))?;
+    }
     Ok(())
 }
 pub fn extras(db: &Connection, mid: i64) -> Result<Value> {

@@ -304,7 +304,7 @@ pub fn start() -> Result<std::thread::JoinHandle<()>> {
         while running() {
             // One after the other, as both keep the processor busy.
             if let Err(e) = work(&db).and_then(|()| screens::work(&db)) {
-                eprintln!("{}", logs::redact(&e.to_string()));
+                logs::trouble(&db, &format!("Checking the pictures of downloads failed. {e}"));
             }
             std::thread::park_timeout(Duration::from_secs(1));
         }

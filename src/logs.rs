@@ -14,6 +14,67 @@ pub fn redact(line: &str) -> String {
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
 }
+/// Adds a line to the log.
+pub fn add(db: &Connection, text: &str) -> Result<()> {
+    db.prepare_cached("INSERT INTO events(note) VALUES(?)")?.execute([redact(text)])?;
+    Ok(())
+}
+/// Adds a line about something that may go on for a while, such as a service that is down or a program with the wrong
+/// key. The same line is only news once an hour. It must never stop the work it is about.
+pub fn trouble(db: &Connection, text: &str) {
+    let text = redact(text);
+    let known = db
+        .prepare_cached("SELECT 1 FROM (SELECT note,stamp FROM events ORDER BY id DESC LIMIT 500) WHERE note=? AND stamp>datetime('now','-1 hour')")
+        .and_then(|mut st| st.exists([&text]));
+    if matches!(known, Ok(true)) {
+        return;
+    }
+    // The container's output has it, too, as before.
+    if !matches!(catalog::option(db, "console_level").unwrap_or_default().as_str(), "off" | "fatal") {
+        eprintln!("{text}");
+    }
+    let _ = add(db, &text);
+}
+/// A request that was refused or failed. As upstream, asking for something that isn't there is no problem.
+pub fn request(db: &Connection, what: &str, e: &anyhow::Error, reading: bool) {
+    let (code, _) = system::problem(e, reading);
+    // Nor is somebody who has to wait, because of a limit or a pause.
+    if code == 404 || outbound::patience(e).is_some() {
+        return;
+    }
+    let text = redact(&format!("{e:#}"));
+    // What failed may have said so itself.
+    let said = db
+        .prepare_cached("SELECT 1 FROM (SELECT note,stamp FROM events ORDER BY id DESC LIMIT 5) WHERE instr(note,?)>0 AND stamp>datetime('now','-10 seconds')")
+        .and_then(|mut st| st.exists([&text]));
+    if matches!(said, Ok(true)) {
+        return;
+    }
+    trouble(db, &if code == 500 { format!("{what} failed • {text}") } else { format!("Could not carry out {what}. {text}") });
+}
+static LATER: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+/// Keeps a line for `flush`, where there is no database at hand.
+pub fn later(text: String) {
+    if let Ok(mut all) = LATER.lock() {
+        all.push(text);
+    }
+}
+/// The same for a step that may fail without undoing the rest.
+pub fn attempt<T>(what: &str, result: Result<T>) {
+    if let Err(e) = result {
+        later(format!("{what} failed. {e}"));
+    }
+}
+pub fn flush(db: &Connection) {
+    let all = LATER.lock().map(|mut all| std::mem::take(&mut *all)).unwrap_or_default();
+    for text in all {
+        trouble(db, &text);
+    }
+}
+/// Forgets what was written up to midnight (UTC) seven days ago, as upstream does. Log files show the same lines.
+pub fn trim(db: &Connection) -> Result<usize> {
+    Ok(db.execute("DELETE FROM events WHERE stamp<=datetime('now','start of day','-7 days')", [])?)
+}
 pub fn rotation(db: &Connection) -> Result<usize> {
     Ok(catalog::option(db, "log_rotate")?
         .parse::<usize>()

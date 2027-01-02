@@ -43,6 +43,8 @@ pub struct Source {
     pub base: String,
     pub settings: Value,
     pub port: Option<u16>,
+    /// Counts the queries of a search. Signing in and downloads aren't any.
+    pub budget: std::sync::Arc<limits::Budget>,
     engine: Engine,
 }
 enum Engine {
@@ -498,6 +500,7 @@ pub fn load(db: &Connection, name: &str) -> Result<Option<Source>> {
         base,
         settings: serde_json::from_str(&settings)?,
         port: indexer_proxy::port(db, name)?,
+        budget: Default::default(),
         engine: engine(db, &kind)?,
     }))
 }
@@ -656,6 +659,7 @@ fn import(db: &Connection, body: &str, file: Option<&str>) -> Result<String> {
         forget_session(db, &name)?;
         db.execute("INSERT OR REPLACE INTO capabilities(source,body) VALUES(?,?)", params![name, d.caps().to_string()])?;
     }
+    logs::add(db, &format!("Imported the definition of {}", d.name()))?;
     Ok(d.name())
 }
 pub fn api(db: &mut Connection, path: &str, f: &Fields) -> Result<Value> {
@@ -691,8 +695,9 @@ pub fn api(db: &mut Connection, path: &str, f: &Fields) -> Result<Value> {
         }
         _ => bail!("Unknown indexer action"),
     };
+    // An import says so itself.
     if path != "import-definition" {
-        tx.execute("INSERT INTO events(note) VALUES(?)", [&message])?;
+        logs::add(&tx, &message)?;
     }
     tx.commit()?;
     Ok(json!({"message":message}))
@@ -781,7 +786,10 @@ pub fn update(db: &Connection) -> Result<String> {
                 updated += 1;
             }
             // The definition in use stays as it is.
-            Err(_) => failed.push(id.as_str()),
+            Err(e) => {
+                logs::trouble(db, &format!("Updating the definition {id} failed. {e:#}"));
+                failed.push(id.as_str());
+            }
         }
     }
     let note = format!("Updated {updated} of {} definitions in use", used.len());

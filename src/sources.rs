@@ -43,6 +43,7 @@ fn rows(db: &Connection) -> Result<Value> {
     )?;
     for row in rows.as_array_mut().into_iter().flatten() {
         let (id, name) = (row["id"].as_i64().unwrap_or(0), row["title"].as_str().unwrap_or_default().to_owned());
+        row["limits"] = limits::shown(db, id)?;
         for (target, _, key) in PARTS {
             row[key] = part(db, target, id, &name)?;
         }
@@ -149,6 +150,7 @@ fn save(db: &mut Connection, v: &Value, trial: providers::Trial) -> Result<Value
     let goal = |key: &str| Some(&v[key]).filter(|n| !n.is_null() && *n != "");
     let ratio = goal("ratio").map(|n| n.as_f64().or_else(|| n.as_str()?.trim().parse().ok()).context("Enter a ratio such as 1.5")).transpose()?;
     let minutes = goal("minutes").map(|n| n.as_i64().or_else(|| n.as_str()?.trim().parse().ok()).context("Enter whole minutes")).transpose()?;
+    let most = v["limits"].is_object().then(|| limits::read(&v["limits"])).transpose()?;
     let client = v["client"].as_str().unwrap_or_default();
     let id = settings(db, v, trial)?;
     let tx = writing(db)?;
@@ -161,6 +163,9 @@ fn save(db: &mut Connection, v: &Value, trial: providers::Trial) -> Result<Value
             tx.execute("UPDATE indexer_policy SET cats=? WHERE source=?", [&cats, &name])?;
         }
         indexer::seed_goal(&tx, &name, ratio, minutes)?;
+    }
+    if let Some(most) = most {
+        limits::save(&tx, id, most)?;
     }
     let profile = v["profile"].as_i64().unwrap_or(0);
     tx.execute("DELETE FROM sync_assignment WHERE source=?", [&name])?;

@@ -298,10 +298,10 @@ pub fn add_torrent(url: &str, key: &str, what: &torrent::Payload, name: &str, id
         && let Some(hash) = wait_for(url, key, &tag)
     {
         if to.top {
-            let _ = qb(url, key, "torrents/topPrio", &[("hashes", &hash)]);
+            logs::attempt("Setting the priority in qBittorrent", qb(url, key, "torrents/topPrio", &[("hashes", &hash)]));
         }
         if to.state == 1 {
-            let _ = qb(url, key, "torrents/setForceStart", &[("hashes", &hash), ("value", "true")]);
+            logs::attempt("Forcing the start in qBittorrent", qb(url, key, "torrents/setForceStart", &[("hashes", &hash), ("value", "true")]));
         }
     }
     Ok(tag)

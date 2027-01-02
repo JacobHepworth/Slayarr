@@ -499,6 +499,7 @@ impl<'a> Run<'a> {
                 ensure!(dom.first(0, &Selector::new(&self.fill(&s)?)?).is_some(), "Sign-in failed for {}. Check the account.", self.source.name);
             }
         }
+        logs::later(format!("Signed in to {}", self.source.name));
         Ok(())
     }
     fn sign_in_by_form(&self, login: &Yml, ask: Ask, inputs: Vec<(String, String)>) -> Result<Reply> {
@@ -728,7 +729,12 @@ pub fn search(source: &Source, def: &Definition, f: &Fields) -> Result<(Vec<Valu
             }
         }
         run.vars.insert(".Categories".into(), Var::List(used));
-        for row in one_path(&mut run, settings, path, &mappings, &wanted, &q)? {
+        let rows = match one_path(&mut run, settings, path, &mappings, &wanted, &q) {
+            // What came before the limit counts.
+            Err(e) if e.is::<limits::Reached>() && !out.is_empty() => break,
+            rows => rows?,
+        };
+        for row in rows {
             if !out.iter().any(|r| r["url"] == row["url"]) {
                 out.push(row);
             }
@@ -736,6 +742,9 @@ pub fn search(source: &Source, def: &Definition, f: &Fields) -> Result<(Vec<Valu
     }
     if let (true, Some(why)) = (out.is_empty(), &run.trouble) {
         bail!("Could not read the results of {}. {why}", source.name);
+    }
+    if let Some(why) = &run.trouble {
+        logs::later(format!("Reading some results of {} failed, so they were left out. {why}", source.name));
     }
     Ok((out, size > 0 && run.rows >= size))
 }
@@ -770,6 +779,7 @@ fn one_path(run: &mut Run, settings: &Yml, path: &Yml, mappings: &[Mapping], wan
     }
     let follow = yes(path, "followredirect").or(yes(&run.def.0, "followredirect")) == Some(true);
     let ask = Ask { url, headers: run.headers(at(settings, "headers"))?, body: post.then_some(query), follow };
+    run.source.budget.take()?;
     let (reply, mut page) = run.fetch(&ask)?;
     if reply.redirect().is_some() {
         bail!("{} sent the search elsewhere. Its address may have changed.", run.source.name);
@@ -1088,7 +1098,14 @@ pub fn download(source: &Source, def: &Definition, link: &str) -> Result<Payload
     let mut last = None;
     for block in blocks {
         let dom = landing(&run, block, earlier.as_ref(), &mut page, &get(link))?;
-        let Ok(Some(href)) = run.value(block, Place::Page(dom, 0)) else { continue };
+        let href = match run.value(block, Place::Page(dom, 0)) {
+            Ok(Some(href)) => href,
+            Ok(None) => continue,
+            Err(e) => {
+                last = Some(e);
+                continue;
+            }
+        };
         if href.is_empty() {
             continue;
         }

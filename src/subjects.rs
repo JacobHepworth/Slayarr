@@ -65,11 +65,17 @@ pub fn start() -> Result<std::thread::JoinHandle<()>> {
             }
             // A file, title or setting that changed may make an item's naming standard or abnormal.
             if let Err(e) = naming::settle(&db) {
-                eprintln!("Naming: {}", logs::redact(&e.to_string()));
+                logs::trouble(&db, &format!("Comparing file names with the naming settings failed. {e}"));
                 std::thread::sleep(Duration::from_secs(1));
             }
             if more && changed.elapsed() >= QUIET {
-                more = fill(&db).is_ok_and(|n| n == BATCH);
+                more = match fill(&db) {
+                    Ok(n) => n == BATCH,
+                    Err(e) => {
+                        logs::trouble(&db, &format!("Reading the details of library files failed. {e}"));
+                        false
+                    }
+                };
             }
             std::thread::sleep(Duration::from_millis(if more && changed.elapsed() >= QUIET { 20 } else { 250 }));
         }

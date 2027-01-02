@@ -290,6 +290,7 @@ fn execute(db: &mut Connection, id: i64, name: &str) -> Result<(String, bool)> {
             covers::sweep(db)?;
             db.execute("DELETE FROM release_cache WHERE expires<=unixepoch()", [])?;
             trim(db)?;
+            logs::trim(db)?;
             db.execute_batch("PRAGMA optimize")?;
             "Cleaned up".into()
         }
@@ -423,7 +424,7 @@ pub fn start() -> Result<std::thread::JoinHandle<()>> {
                         "UPDATE commands SET status=?,message=?,ended=CURRENT_TIMESTAMP WHERE id=?",
                         params![status, msg, id],
                     ) {
-                        eprintln!("Could not finalize command {id}: {e}");
+                        logs::trouble(&db, &format!("Could not finalize command {id}. {e}"));
                     }
                     let _ = db.execute(
                         "INSERT INTO events(note) VALUES(?)",
@@ -444,7 +445,7 @@ pub fn start() -> Result<std::thread::JoinHandle<()>> {
                     }
                 }
                 Err(e) => {
-                    eprintln!("Command worker: {e}");
+                    logs::trouble(&db, &format!("The command worker failed. {e}"));
                     std::thread::sleep(Duration::from_secs(3));
                 }
             }
