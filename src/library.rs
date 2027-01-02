@@ -263,6 +263,19 @@ impl Walk<'_> {
         let (Some(shelves), Some(name)) = (&self.shelves, path.to_str()) else { return Ok(true) };
         Ok(shelves.hold(path) || self.index.home(self.db, name)?.is_some())
     }
+    /// Whether a new file may fill these titles. As upstream, a scan finds the files of titles that the library
+    /// has and adds none itself. Only an import that somebody asked for brings its title along.
+    fn expected(&self, path: &str, kind: &str, titles: &[String]) -> Result<bool> {
+        if self.shelves.is_none() || self.db.prepare_cached("SELECT 1 FROM imported WHERE destination=?")?.exists([path])? {
+            return Ok(true);
+        }
+        for title in titles {
+            if !self.index.has(self.db, kind, title)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 fn walk(root: &Path, all: &mut Walk) -> Result<()> {
     let entries = match fs::read_dir(root).and_then(|all| all.collect::<std::io::Result<Vec<_>>>()) {
@@ -300,8 +313,8 @@ fn walk(root: &Path, all: &mut Walk) -> Result<()> {
             Some((k, titles)) => (*k, titles.clone()),
             None if !all.welcome(&p)? => continue,
             None => match all.index.file(all.db, path, false)? {
-                Some((k, titles)) => (k, titles.into_iter().map(|t| (key(&t, k), t)).collect()),
-                None => continue,
+                Some((k, titles)) if all.expected(path, k, &titles)? => (k, titles.into_iter().map(|t| (key(&t, k), t)).collect()),
+                _ => continue,
             },
         };
         let mut grade = crate::grade::read(

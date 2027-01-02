@@ -179,7 +179,7 @@ impl Matching {
         let grade = grade::read(title, to.tv);
         let subject =
             formats::Subject::release(title, to.tv, grade, bytes, flags)
-                .speaking(languages::heard(item, to.tv))
+                .speaking(item)
                 .for_title(db, first)?;
         let protocol = releases::protocol(item);
         let waiting = self.formats.waiting(to.tags)?;
@@ -1198,6 +1198,17 @@ fn search_left(db: &mut Connection, mids: &[i64]) -> Result<(usize, usize, usize
 pub fn search_chosen(db: &mut Connection, ids: &[i64]) -> Result<String> {
     search_all(db, &ids.iter().map(|id| Wish::Title(*id)).collect::<Vec<_>>(), true, false)
 }
+/// The films of a search that may take a release: those without a file, and those whose profile allows upgrades.
+pub fn improvable(db: &Connection, ids: &[i64]) -> Result<Vec<i64>> {
+    let mut st = db.prepare_cached("SELECT 1 FROM media m LEFT JOIN profiles p ON p.id=m.target WHERE m.id=? AND (m.quality<0 OR coalesce(p.upgrades,1))")?;
+    let mut out = vec![];
+    for id in ids {
+        if st.exists([id])? {
+            out.push(*id);
+        }
+    }
+    Ok(out)
+}
 /// Search for every title without a file, or for those whose file may still improve.
 pub fn search_wanted(db: &mut Connection, tv: bool, missing: bool, only: &Value) -> Result<String> {
     let monitored = only["monitored"] != false;
@@ -1680,6 +1691,40 @@ pub fn start() -> Result<std::thread::JoinHandle<()>> {
             }
         }
     }))
+}
+/// The delayed releases that the queue leaves out, because a better one waits for the same titles.
+pub fn outshone(db: &Connection, tv: bool) -> Result<std::collections::HashSet<i64>> {
+    let rows = db
+        .prepare_cached("SELECT -h.id,d.body,d.mid,d.score,m.target,m.tags FROM deferred d JOIN deferred_handles h ON h.url=d.url JOIN media m ON m.id=d.mid WHERE m.kind=? ORDER BY h.id")?
+        .query_map([if tv { "episode" } else { "movie" }], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, String>(5)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut hidden = std::collections::HashSet::new();
+    if rows.len() < 2 {
+        return Ok(hidden);
+    }
+    let (judge, formats) = (quality::Judge::load(db)?, policy::Profiles::load(db)?);
+    let mut best = std::collections::HashMap::new();
+    for (id, body, mid, score, profile, tagged) in rows {
+        let item: Value = serde_json::from_str(&body)?;
+        let mut mids: Vec<_> = item["mids"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+        if mids.is_empty() {
+            mids.push(mid);
+        }
+        mids.sort_unstable();
+        let grade = grade::read(item["title"].as_str().unwrap_or_default(), tv);
+        // Radarr doesn't look at the score here.
+        let rank = (judge.standing(profile, grade), if tv { score } else { 0 }, formats.waiting(&tags::read(&tagged))?.prefers(releases::protocol(&item)));
+        match best.entry(mids) {
+            std::collections::hash_map::Entry::Vacant(place) => {
+                place.insert((rank, id));
+            }
+            std::collections::hash_map::Entry::Occupied(mut place) => {
+                let loser = if rank > place.get().0 { place.insert((rank, id)).1 } else { id };
+                hidden.insert(loser);
+            }
+        }
+    }
+    Ok(hidden)
 }
 /// Looks again at everything that waits, with the delay profiles as they are now. What may be taken is
 /// compared with each other, and what is no longer wanted is dropped.

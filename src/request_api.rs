@@ -257,11 +257,7 @@ fn identify(db: &Connection, person: Option<i64>, f: &mut Fields) -> Result<()> 
         let digits = if site == "imdb" { id.strip_prefix("tt").unwrap_or_default() } else { &id };
         ensure!((1..=12).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()), "Invalid {site}");
         asked = true;
-        let known: Option<i64> = db
-            .prepare_cached("SELECT tmdb FROM metadata WHERE kind=? AND CAST(json_extract(body,?) AS TEXT)=? LIMIT 1")?
-            .query_row(params![if tv { "series" } else { "movie" }, format!("$.{site}"), id], |r| r.get(0))
-            .optional()?;
-        let found = match known {
+        let found = match requests::known(db, if tv { "series" } else { "movie" }, site, &id)? {
             Some(n) => Some(n),
             None => tmdb::elsewhere(&tmdb::Tmdb::new(db)?, site, &id, tv)?,
         };

@@ -176,7 +176,7 @@ fn resource(
     };
     let heard = languages::heard(item, tv);
     result["languages"] = languages::list(&match decision {
-        Ok(d) if !d.mids.is_empty() => formats::Subject::release(title, tv, grade, 0, "").speaking(heard).for_title(db, d.mids[0])?.languages().to_vec(),
+        Ok(d) if !d.mids.is_empty() => formats::Subject::release(title, tv, grade, 0, "").speaking(item).for_title(db, d.mids[0])?.languages().to_vec(),
         _ => heard,
     });
     let named = decision.as_ref().is_ok_and(|d| d.name.is_some());

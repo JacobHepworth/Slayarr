@@ -733,6 +733,17 @@ impl Index {
         }
         Ok(self.homes.get().and_then(|homes| homes.find(std::path::Path::new(path))))
     }
+    /// Whether the library has this film, or the series of this episode.
+    pub fn has(&self, db: &Connection, kind: &str, title: &str) -> Result<bool> {
+        if kind == "movie" {
+            return Ok(!library::same_film(db, title)?.is_empty());
+        }
+        let own = library::resolved_key(db, title, kind)?;
+        if db.prepare_cached("SELECT 1 FROM media WHERE key=?")?.exists([own])? {
+            return Ok(true);
+        }
+        Ok(episode::read(title).is_some_and(|info| self.series.find(&info.title).is_some()))
+    }
     /// The library titles in a file, using its folders where its own name says too little.
     /// Nothing is returned for a file that belongs to a series but not to known episodes.
     /// Files in the library carry its own numbers. New ones, marked by `scene`, carry a release's.

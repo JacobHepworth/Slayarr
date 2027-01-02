@@ -71,6 +71,10 @@ pub fn read(db: &Connection, app: &str, version: &str, resource: &str, f: &Field
             None => rows.push(vec![row]),
         }
     }
+    if rows.iter().any(|r| r[0]["status"] == "delay") {
+        let hidden = automation::outshone(db, tv)?;
+        rows.retain(|r| !r[0]["id"].as_i64().is_some_and(|id| hidden.contains(&id)));
+    }
     if resource == "queue/status" {
         let warnings = rows.iter().any(|r| r[0]["trackedDownloadStatus"] == "warning");
         return Ok(json!({"id":0,"totalCount":rows.len(),"count":rows.len(),"unknownCount":0,"errors":false,"warnings":warnings,"unknownErrors":false,"unknownWarnings":false}));

@@ -236,7 +236,11 @@ fn execute(db: &mut Connection, id: i64, name: &str) -> Result<(String, bool)> {
         "MoveMovie" | "BulkMoveMovie" | "MoveSeries" | "BulkMoveSeries" => {
             bulk::run(db, name.ends_with("Series"), &body)?
         }
-        "EpisodeSearch" | "MoviesSearch" => automation::search_chosen(db, &numbers(&body["ids"])?)?,
+        "EpisodeSearch" => automation::search_chosen(db, &numbers(&body["ids"])?)?,
+        "MoviesSearch" => {
+            let ids = automation::improvable(db, &numbers(&body["ids"])?)?;
+            automation::search_chosen(db, &ids)?
+        }
         "SeasonSearch" | "SeriesSearch" => {
             let series = series_name(db, body["seriesId"].as_i64().context("Missing series")?)?;
             automation::search_series(db, &series, body["seasonNumber"].as_i64())?

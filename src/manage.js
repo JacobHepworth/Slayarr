@@ -231,26 +231,31 @@ async function recyclePage(gen){
 }
 
 
-// Takes in a backup of Radarr or Sonarr: first a look at it, then the folders, then the import.
+// Takes in a running Radarr or Sonarr, or a backup of one: first a look at it, then the folders, then the import.
 function importBackup(){
- const send=async(file,params)=>{
+ const upload=async(file,params)=>{
   const res=await fetch(BASE+'/import-backup?'+new URLSearchParams(params),{method:'POST',headers:{'X-Slayarr':'1'},body:file,redirect:'error'})
   const v=await res.json().catch(()=>({}))
   if(!res.ok)throw Error(v.error||'The import failed (HTTP '+res.status+').')
   return v
  }
  const list=rows=>{const ul=el('ul');ul.append(...rows.map(r=>el('li',r)));return ul}
- const pick=form([['file','Backup file (.zip)','','file',true]],'Next',async d=>{
-  const seen=await send(d.file,{look:1}),name=seen.app==='sonarr'?'Sonarr':'Radarr',what=seen.app==='sonarr'?' series':' films'
-  const parts=[el('p','This '+name+' backup has '+seen.titles+what+'. Choose the Slayarr folder that holds the same files as each root folder. No files are moved or changed.')]
-  if(seen.unknown.length)parts.push(el('p','These have no TMDB ID in the backup. They are imported, and you choose their TMDB match in the library afterwards:'),list(seen.unknown))
-  parts.push(el('p','Settings and titles that are in both are replaced by those of the backup. Slayarr makes a backup of itself first.'))
+ // `send` asks the server about one source, with these parameters.
+ const choose=async(send,saved)=>{
+  const seen=await send({look:1}),name=seen.app==='sonarr'?'Sonarr':'Radarr',what=seen.app==='sonarr'?' series':' films'
+  const parts=[el('p','This '+name+(saved?' backup':'')+' has '+seen.titles+what+'. Choose the Slayarr folder that holds the same files as each root folder. No files are moved or changed.')]
+  if(seen.unknown.length)parts.push(el('p','These have no TMDB ID in '+name+'. They are imported, and you choose their TMDB match in the library afterwards:'),list(seen.unknown))
+  parts.push(el('p','Settings and titles that are in both are replaced by those of '+name+'. Slayarr makes a backup of itself first.'))
   popup('Import from '+name,...parts,form(seen.roots.map((r,i)=>['root'+i,r.path+' ('+r.titles+')',r.folder,'folder',true]),'Import',async chosen=>{
    note('Importing…')
-   const done=await send(d.file,Object.fromEntries(seen.roots.map((r,i)=>[r.path,chosen['root'+i]])))
+   const done=await send(Object.fromEntries(seen.roots.map((r,i)=>[r.path,chosen['root'+i]])))
    await render()
    popup('Import finished',el('p',done.added+' added, '+done.updated+' updated and '+done.files+' files recognised. TMDB details follow during the next cycles.'),...done.notes.length?[el('h3','Needs your attention'),list(done.notes)]:[])
   }))
- })
- popup('Import a Radarr or Sonarr backup',el('p','Make the backup in Radarr or Sonarr under System, Backup, and choose the downloaded file here.'),pick)
+ }
+ const running=form([['address','Address','','url',true,{help:'With its port and URL base, such as http://192.168.1.10:7878'}],['key','API key','','password',true,{help:'In Radarr or Sonarr under Settings, General. It is only used for this import and not saved.'}]],'Connect',d=>choose(params=>api('import-server',{...params,...d}),false))
+ const pick=form([['file','Backup file (.zip)','','file',true]],'Next',d=>choose(params=>upload(d.file,params),true))
+ popup('Import from Radarr or Sonarr',
+  el('h3','From a running installation'),el('p','Nothing is changed there. Radarr and Sonarr keep their saved passwords and keys to themselves, so download clients and indexers that need one are imported switched off until you enter it.'),running,
+  el('h3','From a backup'),el('p','A backup also has the passwords and keys. Make it in Radarr or Sonarr under System, Backup, and choose the downloaded file here.'),pick)
 }

@@ -11,6 +11,10 @@ use std::time::Instant;
 const FOLDER: &str = "MediaCover";
 /// TMDB allows no copy to be kept for longer.
 const LIFETIME: Duration = Duration::from_secs(180 * 86400);
+/// Posters of titles that a list or a search showed and nobody added, inside FOLDER.
+const SEEN: &str = "seen";
+/// How much room those may take. The oldest go first.
+const MAX_SEEN: u64 = 256 * 1024 * 1024;
 const MAX_IMAGE: usize = 4 * 1024 * 1024;
 const MAX_CACHE: usize = 32 * 1024 * 1024;
 struct Image {
@@ -94,6 +98,9 @@ pub fn resolve(db: &Connection, url: &str) -> Result<(String, PathBuf)> {
 fn place(kind: &str, tmdb: i64, size: &str, leaf: &str) -> PathBuf {
     Path::new(FOLDER).join(kind).join(tmdb.to_string()).join(format!("{size}-{leaf}"))
 }
+fn aside(leaf: &str) -> PathBuf {
+    Path::new(FOLDER).join(SEEN).join(format!("w342-{leaf}"))
+}
 fn fresh(file: &Path) -> bool {
     file.symlink_metadata().is_ok_and(|m| {
         m.is_file() && m.modified().is_ok_and(|at| at.elapsed().map_or(true, |age| age < LIFETIME))
@@ -141,6 +148,19 @@ pub fn sweep(db: &Connection) -> Result<()> {
             let _ = fs::remove_dir(&folder);
         }
     }
+    let mut seen = vec![];
+    for file in fs::read_dir(Path::new(FOLDER).join(SEEN)).into_iter().flatten().flatten() {
+        let m = file.metadata()?;
+        seen.push((m.modified()?, m.len(), file.path()));
+    }
+    seen.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
+    let mut total = 0;
+    for (_, size, file) in seen {
+        total += size;
+        if total > MAX_SEEN || !fresh(&file) {
+            fs::remove_file(file)?;
+        }
+    }
     Ok(())
 }
 fn mime(bytes: &[u8]) -> Result<&'static str> {
@@ -169,7 +189,8 @@ pub fn backdrop(db: &Connection, title: &str) -> Result<(Vec<u8>, &'static str)>
     let app = if kind == "series" { "sonarr" } else { "radarr" };
     fetch(db, &format!("/{app}/mediacover/{}/fanart.jpg", id.parse::<i64>()?))
 }
-pub fn thumbnail(db: &Connection, leaf: &str) -> Result<(Vec<u8>, &'static str)> {
+/// Where the small poster with this name belongs: with its title in the library, or aside.
+fn small(db: &Connection, leaf: &str) -> Result<PathBuf> {
     let (stem, ext) = leaf.rsplit_once('.').context("Invalid poster")?;
     ensure!(
         !stem.is_empty()
@@ -181,13 +202,29 @@ pub fn thumbnail(db: &Connection, leaf: &str) -> Result<(Vec<u8>, &'static str)>
         "Invalid poster"
     );
     tmdb::expire(db)?;
-    // Only library titles have copies. Search results and suggestions don't.
-    let file = db
+    let own = db
         .prepare_cached("SELECT kind,tmdb FROM metadata WHERE poster=? AND kind IN ('movie','series') LIMIT 1")?
         .query_row([format!("/{leaf}")], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
         .optional()?
         .map(|(kind, tmdb)| place(&kind, tmdb, "w342", leaf));
-    image(db, format!("https://image.tmdb.org/t/p/w342/{leaf}"), file)
+    let (Some(own), seen) = (own, aside(leaf)) else { return Ok(aside(leaf)) };
+    // A title that was added takes its poster along, which stays as old as it is.
+    if !fresh(&own) && fresh(&seen) && let Some(folder) = own.parent() {
+        let _ = fs::create_dir_all(folder).and_then(|()| fs::rename(&seen, &own));
+    }
+    Ok(own)
+}
+fn small_url(leaf: &str) -> String {
+    format!("https://image.tmdb.org/t/p/w342/{leaf}")
+}
+pub fn thumbnail(db: &Connection, leaf: &str) -> Result<(Vec<u8>, &'static str)> {
+    let file = small(db, leaf)?;
+    image(db, small_url(leaf), Some(file))
+}
+/// The same if there is a copy. This never asks TMDB, nor waits for an image that somebody else asked for.
+pub fn saved(db: &Connection, leaf: &str) -> Result<Option<(Vec<u8>, &'static str)>> {
+    let file = small(db, leaf)?;
+    at_hand(&small_url(leaf), Some(&file))
 }
 /// The screenshot of an episode, small. It is only kept in memory, for a few hours.
 pub fn still(db: &Connection, leaf: &str) -> Result<Vec<u8>> {
@@ -204,34 +241,41 @@ pub fn original(db: &Connection, leaf: &str) -> Result<Vec<u8>> {
     mime(&data)?;
     Ok(data)
 }
-fn image(db: &Connection, key: String, file: Option<PathBuf>) -> Result<(Vec<u8>, &'static str)> {
-    static SERIAL: Mutex<()> = Mutex::new(());
-    let _guard = SERIAL
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Image cache unavailable"))?;
-    if let Some(file) = &file
+/// A copy on disk or in memory.
+fn at_hand(key: &str, file: Option<&Path>) -> Result<Option<(Vec<u8>, &'static str)>> {
+    if let Some(file) = file
         && fresh(file)
         && let Ok(data) = fs::read(file)
         && let Ok(content) = mime(&data)
     {
-        return Ok((data, content));
+        return Ok(Some((data, content)));
+    }
+    let mut cache = CACHE
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Cache unavailable"))?;
+    cache.retain(|x| x.when.elapsed() < Duration::from_secs(21600));
+    let Some(i) = cache.iter().position(|x| x.key == key) else { return Ok(None) };
+    let hit = cache.remove(i).unwrap();
+    let result = (hit.data.clone(), mime(&hit.data)?);
+    cache.push_back(hit);
+    Ok(Some(result))
+}
+fn image(db: &Connection, key: String, file: Option<PathBuf>) -> Result<(Vec<u8>, &'static str)> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    if let Some(hit) = at_hand(&key, file.as_deref())? {
+        return Ok(hit);
+    }
+    // Only what TMDB has to send waits in line.
+    let _guard = SERIAL
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Image cache unavailable"))?;
+    if let Some(hit) = at_hand(&key, file.as_deref())? {
+        return Ok(hit);
     }
     ensure!(
         !catalog::option(db, "tmdb")?.is_empty(),
         "Configure TMDB before requesting artwork"
     );
-    {
-        let mut cache = CACHE
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Cache unavailable"))?;
-        cache.retain(|x| x.when.elapsed() < Duration::from_secs(21600));
-        if let Some(i) = cache.iter().position(|x| x.key == key) {
-            let hit = cache.remove(i).unwrap();
-            let result = (hit.data.clone(), mime(&hit.data)?);
-            cache.push_back(hit);
-            return Ok(result);
-        }
-    }
     let data = load(&key, "4194304")?;
     ensure!(data.len() <= MAX_IMAGE, "Artwork too large");
     let content = mime(&data)?;

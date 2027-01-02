@@ -273,13 +273,15 @@ function blocklistPage(gen){
   nothing:['The blocklist is empty','Releases that failed or that you blocked appear here.']
  })
 }
+// What Sonarr also shows of the file of an episode.
+const inWantedFile=['audioInfo','videoCodec','videoDynamicRangeType','audioLanguages','subtitleLanguages']
 const wantedColumns=(()=>{
- const names={title:'Title',year:'Year',episode:'Episode',episodeTitle:'Episode Title',airDate:'Air Date',inCinemas:'In Cinemas',digitalRelease:'Digital Release',physicalRelease:'Physical Release',lastSearched:'Last Searched',languages:'Languages',quality:'Quality',status:'Status',actions:'Actions'}
+ const names={title:'Title',year:'Year',episode:'Episode',episodeTitle:'Episode Title',airDate:'Air Date',inCinemas:'In Cinemas',digitalRelease:'Digital Release',physicalRelease:'Physical Release',lastSearched:'Last Searched',languages:'Languages',audioInfo:'Audio Info',videoCodec:'Video Codec',videoDynamicRangeType:'Video Dynamic Range',audioLanguages:'Audio Languages',subtitleLanguages:'Subtitle Languages',quality:'Quality',status:'Status',actions:'Actions'}
  const of=columnsOf.bind(null,names,'title year airDate inCinemas digitalRelease physicalRelease lastSearched quality'),dates='inCinemas digitalRelease physicalRelease '
- const list=file=>bothKinds(of('title year episode episodeTitle airDate '+dates+'lastSearched '+file+'status actions','title year episode episodeTitle airDate quality status actions'),
+ const list=(file,parts=file)=>bothKinds(of('title year episode episodeTitle airDate '+dates+'lastSearched '+parts+'status actions','title year episode episodeTitle airDate quality status actions'),
   of('title year '+dates+(file?'languages ':'')+'lastSearched status actions','title year status actions',{title:'Movie Title'}),
-  of('title episode episodeTitle airDate lastSearched '+file+'status actions','title episode episodeTitle airDate quality status actions',{title:'Series Title'}))
- return {missing:list(''),cutoff:list('languages quality ')}
+  of('title episode episodeTitle airDate lastSearched '+parts+'status actions','title episode episodeTitle airDate quality status actions',{title:'Series Title'}))
+ return {missing:list(''),cutoff:list('languages quality ','languages quality '+inWantedFile.join(' ')+' ')}
 })()
 // What is there of a wanted title: its download, its file, or why there is none.
 function wantedState(x,list){
@@ -306,7 +308,7 @@ function wantedPage(gen){
  return joinedList(gen,{
   list,columns:wantedColumns[list],usual:{'':{filter:'monitored'},series:{sort:'airDate',down:true}},beside:downloadsOf,
   cells:{title:same('title'),year:same('year'),episode:same('episode'),episodeTitle:same('episodeTitle'),airDate:same('airDate'),...Object.fromEntries(['inCinemas','digitalRelease','physicalRelease'].map(k=>[k,[x=>dateCell(x[k])]])),
-   lastSearched:[x=>dateCell(x.lastSearchTime)],languages:[x=>languagesCell(file(x))],quality:[x=>qualityCell(file(x))],status:[wantedState],
+   lastSearched:[x=>dateCell(x.lastSearchTime)],languages:[x=>languagesCell(file(x))],quality:[x=>qualityCell(file(x))],...Object.fromEntries(inWantedFile.map(k=>[k,[x=>fileParts[k](file(x))]])),status:[wantedState],
    actions:[(x,list)=>actions(iconButton('Search','Automatic Search',()=>search(list,[x])),iconButton('Person','Interactive Search',()=>searchTitle({kind:x.kind,id:x.id,title:x.kind==='movie'?x.title:episodeName(x,x.series)})))]},
   filters:[['monitored','Monitored',{monitored:true}],['unmonitored','Unmonitored',{monitored:false}],...missing?[['excludeSpecials','Exclude Specials',{specials:false}]]:[]],
   fields:kind=>['monitored',...missing&&kind!=='movie'?['specials']:[],'titles','profiles',...kind!=='movie'?['seriesType']:[],'tags',...missing?[]:['quality']],

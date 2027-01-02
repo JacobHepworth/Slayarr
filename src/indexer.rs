@@ -731,7 +731,8 @@ pub fn flags(item: roxmltree::Node, protocol: &str) -> Vec<&'static str> {
         }
     }
     if protocol != "torrent" {
-        if (first("prematch") == "1" || first("haspretime") == "1") && !out.contains(&"scene") {
+        let scene = first("prematch") == "1" || first("haspretime") == "1" || named("tag").iter().any(|t| t.eq_ignore_ascii_case("scene"));
+        if scene && !out.contains(&"scene") {
             out.push("scene");
         }
         if first("nuked") == "1" {

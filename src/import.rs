@@ -993,7 +993,7 @@ fn sweep(db: &mut Connection, base: &Path, destination: &Path, only: Option<(&Pa
             mids.extend(found.as_ref().map(|(mid, _, _)| *mid));
             let wanted = match found {
                 Some((mid, _, _)) if base == Path::new("inbox") && unexpected(db, mid, &base.join(file))? => {
-                    why.push(format!("{title} was not found in the grabbed release"));
+                    why.push(format!("File parsed as {title}, which was not part of the grabbed release"));
                     false
                 }
                 Some(_) if base == Path::new("inbox") && only.is_none() && foreign(db, &base.join(file))? => {

@@ -272,6 +272,17 @@ fn seen(db: &Connection, kind: &str, tmdb: i64) -> Result<(Option<i64>, &'static
     let state = item.map_or(Ok(""), |id| standing(db, kind, id))?;
     Ok((item, if state.is_empty() && waiting(db, kind, tmdb)?.is_some() { "requested" } else { state }))
 }
+/// The TMDB number of a title that is stored with this ID of IMDb or TheTVDB.
+pub fn known(db: &Connection, kind: &str, site: &str, id: &str) -> Result<Option<i64>> {
+    Ok(db
+        .prepare_cached("SELECT tmdb FROM metadata WHERE kind=? AND CAST(json_extract(body,?) AS TEXT)=? LIMIT 1")?
+        .query_row(params![kind, format!("$.{site}"), id], |r| r.get(0))
+        .optional()?)
+}
+/// The poster that is stored for a title, of which Slayarr keeps a copy.
+fn cover(db: &Connection, kind: &str, tmdb: Option<i64>) -> Result<Option<String>> {
+    Ok(db.prepare_cached("SELECT poster FROM metadata WHERE kind=? AND tmdb=?")?.query_row(params![kind, tmdb], |r| r.get(0)).optional()?.flatten())
+}
 fn year(date: &str) -> &str {
     date.get(..4).unwrap_or_default()
 }
@@ -292,19 +303,43 @@ fn cards(db: &Connection, rows: &Value) -> Result<Vec<Value>> {
                 timing(db, kind == "movie", first, home, days.is_some(), by_itself(db, kind)?)?
             }
         };
-        out.push(json!({"kind":kind,"tmdb":tmdb,"id":item,"title":title,"year":year(date),"summary":row["summary"],"poster":row["poster"],"state":state,"release":release}));
+        // The library's own poster is there without asking TMDB for the image again.
+        let poster = item.map_or(Ok(None), |_| cover(db, kind, Some(tmdb)))?.map_or_else(|| row["poster"].clone(), Value::from);
+        out.push(json!({"kind":kind,"tmdb":tmdb,"id":item,"title":title,"year":year(date),"summary":row["summary"],"poster":poster,"state":state,"release":release}));
     }
     Ok(out)
 }
 /// The library in the order of its titles. It never tells where files are.
 fn library(db: &Connection, kind: &str, q: &str, page: usize) -> Result<Value> {
+    let (items, more) = shelf(db, kind, q, page, None)?;
+    Ok(json!({"items":items,"more":more}))
+}
+/// What a search finds in the library: the titles with a word that begins like this, or the one with this ID.
+fn at_hand(db: &Connection, q: &str) -> Result<Vec<Value>> {
+    if q.is_empty() {
+        return Ok(vec![]);
+    }
+    let (mut out, mut id) = (vec![], false);
+    for kind in ["movie", "series"] {
+        // An address may belong to the other kind.
+        let Ok(Some((site, n))) = tmdb::named(q, kind == "series") else { continue };
+        id = true;
+        let tmdb = if site == "tmdb" { n.parse().ok() } else { known(db, kind, &site, &n)? };
+        if let Some(item) = tmdb.map_or(Ok(None), |n| owned(db, kind, n))? {
+            out.extend(shelf(db, kind, "", 0, Some(item))?.0);
+        }
+    }
+    if id { Ok(out) } else { Ok(shelf(db, "", &format!(" {q}"), 0, None)?.0) }
+}
+/// A page of the library, or one title of it, and whether there are more.
+fn shelf(db: &Connection, kind: &str, q: &str, page: usize, item: Option<i64>) -> Result<(Vec<Value>, bool)> {
     ensure!(matches!(kind, "" | "movie" | "series"), "Choose movies or series");
     let mut rows = db
         .prepare_cached("SELECT * FROM (
 SELECT 'movie' AS kind,m.id,m.title AS name,m.key AS sort,d.external_id AS tmdb,x.poster,'' AS day FROM media m LEFT JOIN details d ON d.media_id=m.id AND d.provider='tmdb' LEFT JOIN metadata x ON x.kind='movie' AND x.tmdb=d.external_id WHERE m.kind='movie'
 UNION ALL SELECT 'series',a.id,n.series,n.sortkey,s.tmdb,x.poster,coalesce(s.premiered,'') FROM series_names n JOIN api_ids a ON a.domain='series' AND a.label=n.series LEFT JOIN shows s ON s.series=n.series LEFT JOIN metadata x ON x.kind='series' AND x.tmdb=s.tmdb)
-WHERE (?1='' OR kind=?1) AND instr(lower(name),lower(?2))>0 ORDER BY sort LIMIT ?3 OFFSET ?4")?
-        .query_map(params![kind, q, PAGE as i64 + 1, (page * PAGE) as i64], |r| {
+WHERE (?1='' OR kind=?1) AND instr(' '||lower(name),lower(?2))>0 AND (?5 IS NULL OR id=?5) ORDER BY sort LIMIT ?3 OFFSET ?4")?
+        .query_map(params![kind, q, PAGE as i64 + 1, (page * PAGE) as i64, item], |r| {
             let (kind, name, day): (String, String, String) = (r.get(0)?, r.get(2)?, r.get(6)?);
             let (title, dated) = if kind == "movie" { folders::dated(&name) } else { (name.as_str(), year(&day)) };
             Ok(json!({"kind":kind,"id":r.get::<_, i64>(1)?,"title":title,"year":dated,"tmdb":r.get::<_, Option<i64>>(4)?,"poster":r.get::<_, Option<String>>(5)?}))
@@ -318,7 +353,7 @@ WHERE (?1='' OR kind=?1) AND instr(lower(name),lower(?2))>0 ORDER BY sort LIMIT 
         row["state"] = json!(standing(db, &kind, item)?);
         row["release"] = release(db, &kind, &members(db, &kind, item, &Scope::default())?, held(db, &kind, item, None)?)?;
     }
-    Ok(json!({"items":rows,"more":more}))
+    Ok((rows, more))
 }
 /// Seasons that TMDB lists for a series, with the number of their episodes and their first day.
 fn listed(source: &impl tmdb::Source, id: i64) -> Result<Vec<(i64, i64, Option<String>)>> {
@@ -367,11 +402,7 @@ fn title(db: &Connection, kind: &str, item: Option<i64>, tmdb: Option<i64>) -> R
     };
     let (name, tmdb) = stored(db, kind, item)?;
     let about = tmdb.map_or(Ok(json!({})), |id| tmdb::cached(db, kind, id))?;
-    let poster: Option<String> = db
-        .prepare_cached("SELECT poster FROM metadata WHERE kind=? AND tmdb=?")?
-        .query_row(params![kind, tmdb], |r| r.get(0))
-        .optional()?
-        .flatten();
+    let poster = cover(db, kind, tmdb)?;
     let all = members(db, kind, item, &Scope::default())?;
     let mut out = json!({"kind":kind,"id":item,"tmdb":tmdb,"title":name,"year":"","poster":poster,"summary":about["summary"],"genres":about["genres"],"runtime":about["runtime"],"state":standing(db, kind, item)?,"download":download(db, &all)?,"next":upcoming(db, &all)?,"release":release(db, kind, &all, held(db, kind, item, None)?)?});
     if !tv {
@@ -610,22 +641,39 @@ fn ask(db: &mut Connection, person: i64, f: &Fields) -> Result<Value> {
     match action {
         "add" => {
             let id = number("tmdb")?.filter(|n| *n > 0).context("Choose a title")?;
-            let source = tmdb::Tmdb::new(db)?;
-            let row = found(&source, kind, id)?;
-            let card = cards(db, &json!([row]))?.remove(0);
-            if !tv {
-                days = Some([0, 1].map(|n| row["days"][n].as_str().map(str::to_owned)));
-            }
+            let own = owned(db, kind, id)?;
+            let wanted = get("seasons").split(',').filter(|s| !s.trim().is_empty()).map(|s| s.trim().parse::<i64>()).collect::<Result<BTreeSet<_>, _>>().ok();
+            // TMDB is only asked about what the library does not have, which may be a new season.
+            let mut stored = own.map(|n| self::title(db, kind, Some(n), None)).transpose()?;
             if tv {
-                let seasons = listed(&source, id)?;
+                let has = |n: &i64| stored.as_ref().is_some_and(|s| s["seasons"].as_array().into_iter().flatten().any(|s| s["season"] == *n));
+                if !wanted.as_ref().is_some_and(|w| w.iter().all(has)) {
+                    stored = None;
+                }
+            }
+            let (card, seasons) = if let Some(card) = stored {
+                let seasons = card["seasons"].as_array().into_iter().flatten().filter_map(|s| Some((s["season"].as_i64()?, 0, s["air"].as_str().map(str::to_owned)))).collect();
+                if !tv {
+                    let of = "SELECT cinema,min(coalesce(digital,physical),coalesce(physical,digital)) FROM film_release WHERE id=?";
+                    days = Some(db.prepare_cached(of)?.query_row([own], |r| Ok([r.get(0)?, r.get(1)?]))?);
+                }
+                (card, seasons)
+            } else {
+                let source = tmdb::Tmdb::new(db)?;
+                let row = found(&source, kind, id)?;
+                if !tv {
+                    days = Some([0, 1].map(|n| row["days"][n].as_str().map(str::to_owned)));
+                }
+                (cards(db, &json!([row]))?.remove(0), if tv { listed(&source, id)? } else { vec![] })
+            };
+            if tv {
                 let known: BTreeSet<i64> = seasons.iter().map(|(n, ..)| *n).collect();
-                let wanted = get("seasons").split(',').filter(|s| !s.trim().is_empty()).map(|s| s.trim().parse::<i64>()).collect::<Result<BTreeSet<_>, _>>().ok();
                 let wanted = wanted.filter(|w| !w.is_empty() && w.is_subset(&known)).context("Choose at least one season of this series")?;
                 days = Some([seasons.into_iter().filter(|(n, ..)| wanted.contains(n)).filter_map(|(.., air)| air).min(), None]);
                 parts = wanted.into_iter().collect();
             }
             let text = |k: &str| card[k].as_str().unwrap_or_default().to_owned();
-            (tmdb, item, title, year) = (Some(id), owned(db, kind, id)?, text("title"), text("year"));
+            (tmdb, item, title, year) = (Some(id), own, text("title"), text("year"));
             (poster, summary) = (card["poster"].as_str().map(str::to_owned), text("summary"));
         }
         "fix" | "upgrade" => {
@@ -795,8 +843,16 @@ pub fn portal(db: &mut Connection, who: Access, route: &str, f: &Fields, cookies
             Ok(json!({"name":name,"admin":who.admin(),"auto":auto,"password":own,"profiles":profiles,"lookup":!catalog::option(db, "tmdb")?.is_empty()}))
         }
         "search" => {
-            let source = tmdb::Tmdb::new(db)?;
+            tmdb::expire(db)?;
             let q = get("q");
+            // With pages, the library comes first, and TMDB is only asked for the next one or when the library has nothing.
+            let own = if number("page").is_some() { at_hand(db, q)? } else { vec![] };
+            if page == 1 && !own.is_empty() {
+                // Only an ID at TMDB or a name can also stand for something else.
+                let more = tmdb::named(q, false).is_ok_and(|n| n.is_none()) || q.to_lowercase().starts_with("tmdb");
+                return Ok(json!({"items":own,"more":more}));
+            }
+            let source = tmdb::Tmdb::new(db)?;
             let films = cards(db, &tmdb::typed(&source, "movie", q)?)?;
             let shows = cards(db, &tmdb::typed(&source, "series", q)?)?;
             // The best matches of both come first.
@@ -808,7 +864,8 @@ pub fn portal(db: &mut Connection, who: Access, route: &str, f: &Fields, cookies
                 }
                 items.extend(pair.into_iter().flatten());
             }
-            Ok(json!({"items":items}))
+            items.retain(|i: &Value| !own.iter().any(|o| o["kind"] == i["kind"] && o["id"] == i["id"]));
+            Ok(json!({"items":items,"more":false}))
         }
         "discover" => {
             ensure!(matches!(get("mode"), "trending" | "movie" | "tv"), "Choose a list");
@@ -1276,6 +1333,8 @@ fn edit_people(db: &Connection, f: &Fields) -> Result<Value> {
     tx.commit()?;
     Ok(json!({"message":"Users updated"}))
 }
+/// The cookies of the browser that changes an account, which stays signed in.
+pub const BROWSER: &str = "slayarr.browser";
 fn save_person(db: &Connection, f: &Fields) -> Result<Value> {
     let get = |k: &str| f.get(k).map_or("", String::as_str);
     let on = |k: &str| matches!(get(k), "1" | "true");
@@ -1290,10 +1349,13 @@ fn save_person(db: &Connection, f: &Fields) -> Result<Value> {
     let id = match id {
         Some(id) => {
             account::check_name(&tx, name, Some(id))?;
+            let renamed = !tx.prepare("SELECT 1 FROM people WHERE id=? AND name=? COLLATE BINARY")?.exists(params![id, name])?;
             ensure!(tx.execute("UPDATE people SET name=?,auto=?,enabled=? WHERE id=?", params![name, on("auto"), on("enabled"), id])? == 1, "Unknown person");
             if seal.is_some() {
                 account::set_password(&tx, id, seal.as_ref())?;
-                account::sign_out(&tx, id, None)?;
+            }
+            if seal.is_some() || renamed {
+                account::sign_out(&tx, id, f.get(BROWSER).map(String::as_str))?;
             }
             id
         }

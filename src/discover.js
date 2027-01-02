@@ -2,23 +2,41 @@ let posterQueue=Promise.resolve(),posterResume=0
 const posterObserver=new IntersectionObserver(entries=>{
  for(const entry of entries){
   if(!entry.isIntersecting)continue
-  const img=entry.target
-  posterObserver.unobserve(img)
-  posterQueue=posterQueue.then(async()=>{
-   if(!img.isConnected)return
-   // While TMDB is paused, the poster waits and asks again.
-   const later=()=>setTimeout(()=>{if(img.isConnected)posterObserver.observe(img)},Math.max(1000,posterResume-Date.now()))
-   if(Date.now()<posterResume)return later()
-   const response=await fetch(BASE+'/thumbnail'+img.dataset.poster,{method:'POST',headers:{'X-Slayarr':'1'},redirect:'error'})
-   if(response.status===429){posterResume=Date.now()+1000*(Number(response.headers.get('Retry-After'))||900);return later()}
-   if(!response.ok||!img.isConnected)return
-   const url=URL.createObjectURL(await response.blob())
-   img.onload=()=>URL.revokeObjectURL(url)
-   img.onerror=()=>{URL.revokeObjectURL(url);img.remove()}
-   img.src=url
-  }).catch(()=>img.remove())
+  posterObserver.unobserve(entry.target);posterLine.push(entry.target)
  }
+ nextPosters()
 })
+// Posters that Slayarr has saved come several at a time. The others wait in line for TMDB, one after another.
+const posterLine=[]
+let posterLanes=0
+function nextPosters(){
+ while(posterLanes<4&&posterLine.length){
+  const img=posterLine.shift();posterLanes++
+  savedPoster(img).catch(()=>false).then(done=>{posterLanes--;if(!done)fetchPoster(img);nextPosters()})
+ }
+}
+async function savedPoster(img){
+ if(!img.isConnected)return true
+ const res=await fetch(BASE+'/thumbnail'+img.dataset.poster,{headers:{'X-Slayarr':'1'},redirect:'error'})
+ if(res.status!==200)return false
+ showPoster(img,await res.blob());return true
+}
+function showPoster(img,data){
+ const url=URL.createObjectURL(data)
+ img.onload=()=>URL.revokeObjectURL(url);img.onerror=()=>{URL.revokeObjectURL(url);img.remove()};img.src=url
+}
+function fetchPoster(img){
+ posterQueue=posterQueue.then(async()=>{
+  if(!img.isConnected)return
+  // While TMDB is paused, the poster waits and asks again.
+  const later=()=>setTimeout(()=>{if(img.isConnected)posterObserver.observe(img)},Math.max(1000,posterResume-Date.now()))
+  if(Date.now()<posterResume)return later()
+  const response=await fetch(BASE+'/thumbnail'+img.dataset.poster,{method:'POST',headers:{'X-Slayarr':'1'},redirect:'error'})
+  if(response.status===429){posterResume=Date.now()+1000*(Number(response.headers.get('Retry-After'))||900);return later()}
+  if(!response.ok||!img.isConnected)return
+  showPoster(img,await response.blob())
+ }).catch(()=>img.remove())
+}
 function poster(i){
  const frame=block('poster',icon(i.kind==='series'?'Series':'Movies'))
  if(/^\/[A-Za-z0-9_-]+\.(jpg|png|webp)$/.test(i.poster||'')){

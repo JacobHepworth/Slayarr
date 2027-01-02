@@ -49,22 +49,43 @@ function signIn(v={}){
 
 let resume=0,queue=Promise.resolve()
 const watcher=new IntersectionObserver(entries=>{
- for(const {isIntersecting,target:img} of entries){
+ for(const {isIntersecting,target} of entries){
   if(!isIntersecting)continue
-  watcher.unobserve(img)
-  queue=queue.then(async()=>{
-   if(!img.isConnected)return
-   // While TMDB is paused, the picture waits and asks again.
-   const later=()=>setTimeout(()=>{if(img.isConnected)watcher.observe(img)},Math.max(1000,resume-Date.now()))
-   if(Date.now()<resume)return later()
-   const res=await fetch(BASE+'/thumbnail'+img.dataset.poster,{method:'POST',headers:{'X-Slayarr':'1'},redirect:'error'})
-   if(res.status===429){resume=Date.now()+1000*(Number(res.headers.get('Retry-After'))||900);return later()}
-   if(!res.ok||!img.isConnected)return
-   const url=URL.createObjectURL(await res.blob())
-   img.onload=()=>URL.revokeObjectURL(url);img.src=url
-  }).catch(()=>img.remove())
+  watcher.unobserve(target);posterLine.push(target)
  }
+ nextPosters()
 })
+// Posters that Slayarr has saved come several at a time. The others wait in line for TMDB, one after another.
+const posterLine=[]
+let posterLanes=0
+function nextPosters(){
+ while(posterLanes<4&&posterLine.length){
+  const img=posterLine.shift();posterLanes++
+  savedPoster(img).catch(()=>false).then(done=>{posterLanes--;if(!done)fetchPoster(img);nextPosters()})
+ }
+}
+async function savedPoster(img){
+ if(!img.isConnected)return true
+ const res=await fetch(BASE+'/thumbnail'+img.dataset.poster,{headers:{'X-Slayarr':'1'},redirect:'error'})
+ if(res.status!==200)return false
+ showPoster(img,await res.blob());return true
+}
+function showPoster(img,data){
+ const url=URL.createObjectURL(data)
+ img.onload=()=>URL.revokeObjectURL(url);img.onerror=()=>{URL.revokeObjectURL(url);img.remove()};img.src=url
+}
+function fetchPoster(img){
+ queue=queue.then(async()=>{
+  if(!img.isConnected)return
+  // While TMDB is paused, the picture waits and asks again.
+  const later=()=>setTimeout(()=>{if(img.isConnected)watcher.observe(img)},Math.max(1000,resume-Date.now()))
+  if(Date.now()<resume)return later()
+  const res=await fetch(BASE+'/thumbnail'+img.dataset.poster,{method:'POST',headers:{'X-Slayarr':'1'},redirect:'error'})
+  if(res.status===429){resume=Date.now()+1000*(Number(res.headers.get('Retry-After'))||900);return later()}
+  if(!res.ok||!img.isConnected)return
+  showPoster(img,await res.blob())
+ }).catch(()=>img.remove())
+}
 function poster(i){
  const frame=block('poster'),box=el('span')
  box.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="'+glyphs[i.kind]+'"/></svg>'
@@ -92,14 +113,15 @@ function card(i){
 }
 function empty(title,text){$('results').append(block('empty',el('h2',title),el('p',text)))}
 // Cards with a button for the next page.
-function cards(load,none){
+function cards(load,none,further='Show more'){
  const grid=block('posters');$('results').append(grid)
  let n=0
- const more=button('Show more',()=>next())
+ const more=button(further,()=>next())
  const next=async()=>{
   const now=seq,v=await load(++n);if(now!==seq)return
   grid.append(...v.items.map(card))
   if(n===1&&!v.items.length)empty(...none)
+  else if(!v.items.length)note('Nothing more was found.')
   $('paging').replaceChildren(...v.more?[more]:[])
  }
  return next()
@@ -120,7 +142,7 @@ const views={
  Search(){
   if(!me.lookup)return lacking()
   $('panel').append(el('h1','Results for “'+q+'”'))
-  return cards(()=>ask('search',{q}),['No matches','Check the spelling, or try the original title.'])
+  return cards(n=>ask('search',{q,page:n}),['No matches','Check the spelling, or try the original title.'],'Search TMDB for more')
  },
  Library(){
   $('panel').append(tabs([['','All'],['movie','Movies'],['series','Series']],kind,k=>{kind=k;return render()}))

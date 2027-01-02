@@ -417,9 +417,31 @@ pub fn several(release: &str, tv: bool) -> bool {
     static SHOW: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[-_. \[]multi(?:lang(?:uage)?)?[-_. \]]").unwrap());
     if tv { SHOW.is_match(release) } else { FILM.is_match(release) }
 }
-/// The same for an indexer's answer. A release that says it has several also has those its indexer usually means.
+/// The languages that an indexer names for a release, in English and perhaps several in one text.
+pub fn stated<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<i64> {
+    let mut out = vec![];
+    for name in texts.into_iter().flat_map(|text| text.split(',')).map(str::trim) {
+        let plain: String = name.chars().map(|c| tokens::plain_letter(c).map_or(c.to_string(), str::to_owned)).collect();
+        let id = match plain.to_lowercase().as_str() {
+            "brazilian portuguese" => Some(by_name("Portuguese (Brazil)")),
+            "norwegian bokmal" | "norwegian nynorsk" => Some(by_name("Norwegian")),
+            _ => names().into_iter().find(|(_, known)| known.eq_ignore_ascii_case(name)).map(|(id, _)| id),
+        };
+        if let Some(id) = id
+            && !out.contains(&id)
+        {
+            out.push(id);
+        }
+    }
+    out
+}
+/// The same for an indexer's answer. What the indexer says outranks the name, and a release that says it has
+/// several also has those its indexer usually means.
 pub fn heard(item: &Value, tv: bool) -> Vec<i64> {
-    let mut found = read(item["title"].as_str().unwrap_or_default(), tv);
+    let mut found: Vec<_> = item["stated"].as_array().into_iter().flatten().filter_map(Value::as_i64).filter(|n| known(*n)).collect();
+    if found.is_empty() {
+        found = read(item["title"].as_str().unwrap_or_default(), tv);
+    }
     let usual: Vec<_> = item["multi"].as_array().into_iter().flatten().filter_map(Value::as_i64).filter(|n| known(*n)).collect();
     if !usual.is_empty() {
         if found == [UNKNOWN] {

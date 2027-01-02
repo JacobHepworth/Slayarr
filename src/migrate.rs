@@ -1,22 +1,22 @@
-//! Takes in backups of Radarr and Sonarr. Its settings go through the same checks as those another program sends.
+//! Takes in backups of Radarr and Sonarr, and running ones through `originals`. Its settings go through the same checks as those another program sends.
 use super::*;
 use rusqlite::types::ValueRef;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// What differs between the two.
-struct App {
-    tv: bool,
+pub struct App {
+    pub tv: bool,
     key: &'static str,
-    name: &'static str,
+    pub name: &'static str,
     files: &'static [&'static str],
     /// The number of its database. Older versions keep some settings in other tables.
-    oldest: i64,
+    pub oldest: i64,
     titles: &'static str,
     folder: &'static str,
-    exclusions: (&'static str, &'static str, &'static str),
+    pub exclusions: (&'static str, &'static str, &'static str),
 }
-const RADARR: App = App {
+pub const RADARR: App = App {
     tv: false,
     key: "radarr",
     name: "Radarr",
@@ -26,7 +26,7 @@ const RADARR: App = App {
     folder: "media/Movies",
     exclusions: ("ImportExclusions", "exclusions", "tmdbId"),
 };
-const SONARR: App = App {
+pub const SONARR: App = App {
     tv: true,
     key: "sonarr",
     name: "Sonarr",
@@ -43,7 +43,7 @@ const PACKED: [&str; 15] = [
     "excludedTags",
 ];
 /// Columns nobody needs here. Descriptions are TMDB's and come from there.
-const UNUSED: [&str; 8] = ["mediaInfo", "overview", "images", "recommendations", "ratings", "genres", "keywords", "addOptions"];
+pub const UNUSED: [&str; 8] = ["mediaInfo", "overview", "images", "recommendations", "ratings", "genres", "keywords", "addOptions"];
 /// The spelling of choices that upstream stores in small letters.
 const SPELLED: [&str; 8] = ["preferAndUpgrade", "doNotUpgrade", "doNotPrefer", "logOnly", "keepAndUnmonitor", "removeAndKeep", "removeAndDelete", "keepAndTag"];
 
@@ -61,6 +61,27 @@ struct Backup {
 impl Drop for Backup {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.file);
+    }
+}
+/// Rows by the name of their table.
+pub type Tables = HashMap<&'static str, Vec<Value>>;
+/// Where titles and settings come from.
+enum Source {
+    Backup(Backup),
+    Server(&'static App, Tables),
+}
+impl Source {
+    fn app(&self) -> &'static App {
+        match self {
+            Self::Backup(b) => b.app,
+            Self::Server(app, _) => app,
+        }
+    }
+    fn rows(&self, table: &str) -> Result<Vec<Value>> {
+        match self {
+            Self::Backup(b) => b.rows(table),
+            Self::Server(_, all) => Ok(all.get(table).cloned().unwrap_or_default()),
+        }
     }
 }
 fn camel(name: &str) -> String {
@@ -177,32 +198,40 @@ fn likely(app: &App, root: &str) -> Result<String> {
     }
     Ok(app.folder.into())
 }
-fn known_roots(backup: &Backup) -> Result<Vec<String>> {
+fn known_roots(backup: &Source) -> Result<Vec<String>> {
     Ok(backup.rows("RootFolders")?.iter().map(|r| plain(word(r, "path"))).collect())
 }
 /// The root folders in use, with the number of titles in each.
-fn roots_in(backup: &Backup, known: &[String]) -> Result<BTreeMap<String, i64>> {
+fn roots_in(backup: &Source, known: &[String]) -> Result<BTreeMap<String, i64>> {
     let mut out: BTreeMap<_, _> = known.iter().map(|r| (r.clone(), 0)).collect();
-    for row in backup.rows(backup.app.titles)? {
+    for row in backup.rows(backup.app().titles)? {
         *out.entry(root_of(&plain(word(&row, "path")), known)).or_default() += 1;
     }
     Ok(out)
 }
-fn look(backup: &Backup) -> Result<Value> {
+fn look(backup: &Source) -> Result<Value> {
     let known = known_roots(backup)?;
     let roots = roots_in(backup, &known)?;
-    let rows = roots.iter().map(|(path, n)| Ok(json!({"path":path,"folder":likely(backup.app, path)?,"titles":n}))).collect::<Result<Vec<_>>>()?;
-    let unknown: Vec<Value> = if backup.app.tv {
+    let rows = roots.iter().map(|(path, n)| Ok(json!({"path":path,"folder":likely(backup.app(), path)?,"titles":n}))).collect::<Result<Vec<_>>>()?;
+    let unknown: Vec<Value> = if backup.app().tv {
         backup.rows("Series")?.into_iter().filter(|r| r["tmdbId"].as_i64().unwrap_or(0) <= 0).map(|r| r["title"].clone()).collect()
     } else {
         vec![]
     };
-    Ok(json!({"app":backup.app.key,"titles":roots.values().sum::<i64>(),"unknown":unknown,"roots":rows}))
+    Ok(json!({"app":backup.app().key,"titles":roots.values().sum::<i64>(),"unknown":unknown,"roots":rows}))
 }
 /// `f` names the folder in Slayarr for each root folder of the backup. With "look" nothing is changed.
 pub fn run(db: &mut Connection, bytes: &[u8], f: &Fields) -> Result<Value> {
-    let backup = Backup::open(bytes)?;
-    let app = backup.app;
+    take(db, Source::Backup(Backup::open(bytes)?), f)
+}
+/// The same with a running server. `f` also has its address and key, which are not kept.
+pub fn server(db: &mut Connection, f: &Fields) -> Result<Value> {
+    let get = |k: &str| f.get(k).map_or("", String::as_str);
+    let (app, tables) = originals::fetch(get("address"), get("key"), !f.contains_key("look"))?;
+    take(db, Source::Server(app, tables), f)
+}
+fn take(db: &mut Connection, backup: Source, f: &Fields) -> Result<Value> {
+    let app = backup.app();
     if f.contains_key("look") {
         return look(&backup);
     }
@@ -225,12 +254,12 @@ pub fn run(db: &mut Connection, bytes: &[u8], f: &Fields) -> Result<Value> {
     work.rules(db)?;
     work.past(db)?;
     commands::insert(db, if app.tv { "RescanSeries" } else { "RescanMovie" }, "normal", None)?;
-    db.execute("INSERT INTO events(note) VALUES(?)", [format!("Imported a {} backup: {} titles added, {} updated", app.name, done[0], done[1])])?;
+    db.execute("INSERT INTO events(note) VALUES(?)", [format!("Imported from {}: {} titles added, {} updated", app.name, done[0], done[1])])?;
     Ok(json!({"app":app.key,"added":done[0],"updated":done[1],"files":done[2],"notes":work.notes}))
 }
 struct Work {
     app: &'static App,
-    backup: Backup,
+    backup: Source,
     known: Vec<String>,
     /// From root folders of the backup to folders of Slayarr.
     roots: HashMap<String, String>,
@@ -474,6 +503,10 @@ impl Work {
         for own in ["uilanguage", "recyclebin", "backupfolder"] {
             given.remove(own);
         }
+        if given.get("proxypassword").is_some_and(|v| v == originals::MASK) {
+            given.remove("proxypassword");
+            self.notes.push(format!("{} does not give away the password or key of its proxy. Enter it under Settings, General if it is needed", self.app.name));
+        }
         let naming: HashMap<String, Value> = self.backup.rows("NamingConfig")?.first().and_then(Value::as_object).into_iter().flatten().map(|(k, v)| (k.to_lowercase(), v.clone())).collect();
         for section in ["indexer", "downloadclient", "mediamanagement", "ui", "host", "importlist", "metadata", "naming"] {
             let now = read(db, self.app, &format!("config/{section}"))?;
@@ -519,7 +552,7 @@ impl Work {
         }
         Ok(())
     }
-    fn server(&self, db: &mut Connection, resource: &str, row: &Value) -> Result<i64> {
+    fn server(&mut self, db: &mut Connection, resource: &str, row: &Value) -> Result<i64> {
         let mut body = json!({"name":row["name"],"implementation":row["implementation"],"configContract":row["configContract"],"fields":settings_of(&row["settings"]),"tags":self.tags_of(row)});
         for field in body["fields"].as_array_mut().into_iter().flatten().filter(|f| f["name"] == "multiLanguages") {
             field["value"] = field["value"].as_array().into_iter().flatten().filter_map(|n| languages::from_app(n.as_i64()?, self.app.tv)).collect();
@@ -540,6 +573,12 @@ impl Work {
         }
         let name = word(row, "name");
         let other = format!("{name} ({})", self.app.name);
+        // The API of the originals only says that there is a password or key.
+        let hidden: Vec<String> = body["fields"].as_array().into_iter().flatten().filter(|f| f["value"] == originals::MASK).map(|f| word(f, "name").to_owned()).collect();
+        let strip = |body: &mut Value| _ = body["fields"].as_array_mut().map(|all| all.retain(|f| f["value"] != originals::MASK));
+        let switches: &[&str] = if resource == "indexer" { &["enableRss", "enableAutomaticSearch", "enableInteractiveSearch"] } else { &["enable"] };
+        let where_ = if resource == "indexer" { "Indexers" } else { "Download Clients" };
+        let wanted = format!("{} does not give away the password or key of {name}. Enter it under Settings, {where_} and enable it there", self.app.name);
         let all = read(db, self.app, resource)?;
         let find = |name: &str| all.as_array().into_iter().flatten().find(|r| word(r, "name").eq_ignore_ascii_case(name));
         // The same server, whatever else was changed about it.
@@ -557,20 +596,43 @@ impl Work {
                     body.as_object_mut().context("Invalid settings")?.retain(|k, _| k != "fields" && k != "implementation" && k != "configContract");
                 }
                 body["name"] = known["name"].clone();
+                // One that was entered here stays. Without it, whoever switched this on or off knows better.
+                let saved = |name: &String| known["fields"].as_array().into_iter().flatten().any(|f| f["name"] == *name && f["value"] == originals::MASK);
+                let lacking = !hidden.iter().all(saved);
+                if lacking {
+                    strip(&mut body);
+                    for switch in switches {
+                        body[*switch] = known[*switch].clone();
+                    }
+                }
                 // The other library may use this client as well, and has to go on doing so.
                 if resource == "downloadclient" {
                     let (old, new) = (tags::read(&known["tags"].to_string()), tags::read(&body["tags"].to_string()));
                     body["tags"] = if old.is_empty() || new.is_empty() { json!([]) } else { json!(old.into_iter().chain(new).collect::<std::collections::BTreeSet<_>>()) };
                     body["enable"] = json!(on(known, "enable") || on(&body, "enable"));
                 }
-                return send(db, self.app, resource, known["id"].as_i64(), body);
+                let id = send(db, self.app, resource, known["id"].as_i64(), body)?;
+                if lacking {
+                    self.notes.push(wanted);
+                }
+                return Ok(id);
             }
         }
         let taken = resource == "indexer" && db.prepare_cached("SELECT 1 FROM providers WHERE name=? COLLATE NOCASE")?.exists([name])?;
         if taken || find(name).is_some() {
             body["name"] = json!(other);
         }
-        send(db, self.app, resource, None, body)
+        if !hidden.is_empty() {
+            strip(&mut body);
+            for switch in switches {
+                body[*switch] = json!(false);
+            }
+        }
+        let id = send(db, self.app, resource, None, body)?;
+        if !hidden.is_empty() {
+            self.notes.push(wanted);
+        }
+        Ok(id)
     }
     /// Films added, films updated and files recognised.
     fn films(&mut self, db: &mut Connection) -> Result<[usize; 3]> {
@@ -712,7 +774,7 @@ impl Work {
                     done[usize::from(!new)] += 1;
                     done[2] += found.len();
                     if row["tmdbId"].as_i64().unwrap_or(0) <= 0 {
-                        self.notes.push(format!("{} has no TMDB ID in the backup. Choose its TMDB match in the library", word(&row, "title")));
+                        self.notes.push(format!("{} has no TMDB ID in {}. Choose its TMDB match in the library", word(&row, "title"), self.app.name));
                     }
                 }
                 Err(e) => {

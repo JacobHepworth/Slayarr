@@ -60,6 +60,7 @@ mod logs;
 mod maintenance;
 mod messages;
 mod migrate;
+mod originals;
 mod naming;
 mod shelf;
 mod notices;
@@ -218,10 +219,23 @@ fn feed(xml: &str, source: &str) -> Result<Vec<Value>> {
             .unwrap_or(0);
         let protocol = indexer::protocol(url, enc.and_then(|n| n.attribute("type")).unwrap_or_default());
         let flags = indexer::flags(node, protocol);
+        let mut spoken: Vec<_> = node
+            .children()
+            .filter(|n| n.tag_name().name() == "attr" && n.attribute("name").is_some_and(|n| n.eq_ignore_ascii_case("language")))
+            .filter_map(|n| n.attribute("value"))
+            .collect();
+        // Some indexers have an element instead.
+        if spoken.is_empty() {
+            spoken = node.children().filter(|n| n.has_tag_name("language")).filter_map(|n| n.text()).collect();
+        }
+        let stated = languages::stated(spoken);
         rows.push(json!({"flags":flags.join(","),"source":source,"title":title,"quality":library::parse(title).2,"protocol":protocol,"peers":attr("peers").parse::<u64>().ok().or_else(||Some(attr("leechers").parse::<u64>().ok()?+attr("seeders").parse::<u64>().ok()?)),"url":url,"tmdb":attr("tmdbid").parse::<i64>().ok(),"imdb":attr("imdb").parse::<i64>().ok(),"tvdb":attr("tvdbid").parse::<i64>().ok(),"seeders":attr("seeders").parse::<u64>().ok(),"category":field("category"),"date":date,"stamp":preferences::feed_time(date),"bytes":size}));
         if let Some(row) = rows.last_mut() {
             row["min_ratio"] = json!(site::ratio(attr("minimumratio")));
             row["min_minutes"] = json!(site::minutes(attr("minimumseedtime")));
+            if !stated.is_empty() {
+                row["stated"] = json!(stated);
+            }
         }
     }
     Ok(rows)
@@ -269,6 +283,7 @@ fn api(db: &mut Connection, path: &str, f: &Fields) -> Result<Value> {
             );
         }
         "backup" => format!("Created {}", maintenance::snapshot(db, "backup")?),
+        "import-server" => return migrate::server(db, f),
         "backups" => return maintenance::backups(db),
         "retired-backups" => return maintenance::catalogue(db, true),
         "retire-backup" => maintenance::retire(db, id()?, false)?,
@@ -863,6 +878,23 @@ fn handle_at(mut req: server::Request, db: &mut Connection, host: &str) -> Resul
                 ),
             }
         }
+    } else if req.method() == &Method::Get
+        && (allowed || person)
+        && let Some(leaf) = url.strip_prefix("/thumbnail/")
+    {
+        // Another website can't send the header, so it learns nothing and the browser may keep the image.
+        if header("x-slayarr") != Some("1") || !same_origin {
+            forbidden()
+        } else if let Some((bytes, mime)) = covers::saved(db, leaf).unwrap_or_default() {
+            let mut response = Response::from_data(bytes);
+            for (name, value) in [("Content-Type", mime), ("Cache-Control", "private, max-age=86400"), ("X-Content-Type-Options", "nosniff")] {
+                response.add_header(Header::from_bytes(name, value).unwrap());
+            }
+            return Ok(req.respond(response)?);
+        } else {
+            // The page asks for it in turn.
+            return Ok(req.respond(Response::empty(204).with_header(Header::from_bytes("Cache-Control", "no-store").unwrap()))?);
+        }
     } else if url == "/initialize.json" && req.method() == &Method::Get {
         if !same_origin {
             forbidden()
@@ -1213,6 +1245,7 @@ fn handle_at(mut req: server::Request, db: &mut Connection, host: &str) -> Resul
             return Ok(());
         }
         let mut data = vec![];
+        let browser = (url == "/save-person").then(|| cookies.to_owned());
         let incoming = url.strip_prefix("/import-backup").map(|q| q.trim_start_matches('?').to_owned());
         let restoring = url == "/restore-file";
         let limit = if incoming.is_some() || restoring {
@@ -1221,7 +1254,10 @@ fn handle_at(mut req: server::Request, db: &mut Connection, host: &str) -> Resul
             LARGEST
         };
         req.as_reader().take(limit + 1).read_to_end(&mut data)?;
-        let fields = form_urlencoded::parse(incoming.as_ref().map_or(&data, |q| q.as_bytes())).into_owned().collect();
+        let mut fields: Fields = form_urlencoded::parse(incoming.as_ref().map_or(&data, |q| q.as_bytes())).into_owned().collect();
+        if let Some(browser) = browser {
+            fields.insert(requests::BROWSER.into(), browser);
+        }
         let result = if data.len() as u64 > limit {
             Err(anyhow::anyhow!("Too large"))
         } else if restoring {

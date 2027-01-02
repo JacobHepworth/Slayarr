@@ -16,6 +16,7 @@ pub struct Request {
     personal: bool,
     relayed: bool,
     seconds: u32,
+    most: u64,
 }
 /// A body that is too long for curl's settings, on its way there.
 struct Held(std::path::PathBuf);
@@ -106,7 +107,7 @@ pub fn segment(text: &str) -> String {
 }
 impl Request {
     pub fn new(method: &'static str, url: impl Into<String>) -> Self {
-        Self { method, url: url.into(), headers: vec![], body: None, data: None, parts: vec![], secure: false, personal: false, relayed: false, seconds: 30 }
+        Self { method, url: url.into(), headers: vec![], body: None, data: None, parts: vec![], secure: false, personal: false, relayed: false, seconds: 30, most: 32 << 20 }
     }
     pub fn get(url: impl Into<String>) -> Self {
         Self::new("GET", url)
@@ -166,6 +167,11 @@ impl Request {
         self.seconds = seconds;
         self
     }
+    /// The most bytes of an answer.
+    pub fn most(mut self, bytes: u64) -> Self {
+        self.most = bytes;
+        self
+    }
     fn config(&self, held: Option<&Held>) -> Result<String> {
         ensure!(
             valid(&self.url) && self.url.starts_with("http") && !self.url.chars().any(char::is_control),
@@ -203,7 +209,7 @@ impl Request {
         let config = self.config(held.as_ref())?;
         outbound::exchange(&self.url, self.personal, self.relayed, || {
             let mut child = outbound::command(&self.url)
-                .args(["--globoff", "-sS", "--connect-timeout", "10", "--max-filesize", "33554432"])
+                .args(["--globoff", "-sS", "--connect-timeout", "10", "--max-filesize", &self.most.to_string()])
                 .args(["--proto", if self.secure { "=https" } else { "=http,https" }])
                 .args(["--max-time", &self.seconds.to_string()])
                 .args(["--user-agent", concat!("Slayarr/", env!("CARGO_PKG_VERSION")), "--config", "-"])

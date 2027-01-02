@@ -240,18 +240,19 @@ fn address(term: &str, tv: bool) -> Result<Option<(String, String)>> {
         ("tvdb".to_owned(), found[4].to_owned())
     }))
 }
-/// The same for what a person types: a title, an ID such as tvdb:123, or the address of a page.
-pub fn typed(source: &impl Source, kind: &str, term: &str) -> Result<Value> {
+/// The site and ID that a person typed, as an ID such as tvdb:123 or as the address of a page.
+pub fn named(term: &str, tv: bool) -> Result<Option<(String, String)>> {
     static ID: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)^(tmdb|imdb|tvdb)(?:id)?\s*:\s*((?:tt)?\d+)$").unwrap());
+    match ID.captures(term) {
+        Some(found) => Ok(Some((found[1].to_lowercase(), found[2].to_owned()))),
+        None => address(term, tv),
+    }
+}
+/// The same for what a person types: a title, or whatever `named` understands.
+pub fn typed(source: &impl Source, kind: &str, term: &str) -> Result<Value> {
     let (term, tv) = (term.trim(), kind == "series");
-    let (site, id) = if let Some(found) = ID.captures(term) {
-        (found[1].to_lowercase(), found[2].to_owned())
-    } else if let Some(found) = address(term, tv)? {
-        found
-    } else {
-        return lookup(source, kind, term);
-    };
+    let Some((site, id)) = named(term, tv)? else { return lookup(source, kind, term) };
     let id = if site == "tmdb" { Some(id.parse()?) } else { elsewhere(source, &site, &id, tv)? };
     match id {
         Some(id) => lookup(source, kind, &format!("tmdb:{id}")),

@@ -35,6 +35,8 @@ pub struct Subject {
     edition: String,
     year: i64,
     release_type: i64,
+    /// Whether its indexer named the languages, which then have nothing to do with its name.
+    stated: bool,
 }
 fn year(title: &str) -> i64 {
     title
@@ -101,6 +103,7 @@ impl Subject {
             edition: text(&v[10])?,
             year: v[11].as_i64()?,
             release_type: v[12].as_i64()?,
+            stated: false,
         })
     }
     /// The name it was read from.
@@ -123,10 +126,13 @@ impl Subject {
             edition: grade::edition(title),
             year: year(&parsed),
             release_type: release_type(title, tv),
+            stated: false,
         }
     }
-    pub fn speaking(mut self, languages: Vec<i64>) -> Self {
-        self.languages = languages;
+    /// The languages of an indexer's answer.
+    pub fn speaking(mut self, item: &Value) -> Self {
+        self.languages = languages::heard(item, self.tv);
+        self.stated = item["stated"].as_array().is_some_and(|l| !l.is_empty());
         self
     }
     /// Fill in what the library knows about the title.
@@ -139,7 +145,7 @@ impl Subject {
             self.original = language.and_then(|code| languages::of_code(&code));
         }
         let mut names = vec![];
-        if self.tv && self.languages != [languages::UNKNOWN] {
+        if self.tv && !self.stated && self.languages != [languages::UNKNOWN] {
             let info = episode::read(&self.release).unwrap_or_default();
             names = db
                 .prepare_cached("SELECT o.subtitle FROM details d JOIN details o ON o.series=d.series AND o.season=d.season AND (o.media_id=d.media_id OR o.episode IN (SELECT value FROM json_each(?2))) WHERE d.media_id=?1 AND o.subtitle<>''")?

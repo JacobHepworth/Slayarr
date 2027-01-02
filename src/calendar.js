@@ -14,6 +14,10 @@ const calendarShows=[
  ['showCutoffUnmetIcon','',false,'Icon for cutoff unmet','Marks files that can still be upgraded'],
  ['fullColorEvents','',false,'Full color entries','Colors the whole entry instead of its edge']]
 let calendarTime=new Date()
+// The day that is marked moves on at midnight, also on a page that stays open.
+let dayTimer
+function markToday(){const today=isoDay(inZone(new Date()));for(const day of $('results').querySelectorAll('.calendarday'))day.classList.toggle('today',day.dataset.day===today)}
+function untilTomorrow(){const now=inZone(new Date());return new Date(now.getFullYear(),now.getMonth(),now.getDate()+1)-now}
 const isoDay=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')
 const dayAfter=(d,n)=>new Date(d.getFullYear(),d.getMonth(),d.getDate()+n)
 // The days that a view shows around this one.
@@ -162,7 +166,7 @@ async function calendar(gen){
  const shows={...Object.fromEntries(calendarShows.map(o=>[o[0],o[2]])),...last.shows},again=()=>render(),keep=v=>{keepLast('calendar',v);return again()}
  const choice={filter:last.filter||'monitored'},fields=['unmonitored',...kind!=='movie'?['specials']:[],'tags']
  const {rules,own}=await listFilters({list:'calendar',filters:[['all','All',{unmonitored:true}],['monitored','Monitored Only',{unmonitored:false}]],fields,choice,usual:'monitored',keep:()=>keepLast('calendar',{filter:choice.filter}),again});if(gen!==seq)return
- const count=Math.max(3,Math.min(7,Math.floor(($('panel').clientWidth||innerWidth)/150))),days=calendarDays(view,calendarTime,prefs.ui.firstDayOfWeek,count),start=isoDay(days[0]),end=isoDay(days.at(-1)),today=isoDay(inZone(new Date()))
+ const count=Math.max(3,Math.min(7,Math.floor(($('panel').clientWidth||innerWidth)/150))),days=calendarDays(view,calendarTime,prefs.ui.firstDayOfWeek,count),start=isoDay(days[0]),end=isoDay(days.at(-1))
  let entries=[],missing=[]
  const tabs=block('tabs');for(const [value,label] of [['','All'],['movie','Movies'],['series','Series']])tabs.append(button(label,()=>keep({kind:value}),kind===value?'selected':''))
  tool('Calendar','iCal Link',()=>calendarFeeds(kind,()=>entries))
@@ -194,12 +198,13 @@ async function calendar(gen){
    const grid=block('week '+view);grid.style.gridTemplateColumns='repeat('+(view==='month'?7:days.length)+',minmax(0,1fr))'
    if(view!=='day')for(const d of days.slice(0,7))grid.append(raw(el('div',formatDate(d,view==='month'?'ddd':prefs.look.calendarWeekColumnHeader),'day')))
    for(const d of days){
-    const key=isoDay(d),cell=block('calendarday'+(key===today?' today':'')+(view==='month'&&d.getMonth()!==calendarTime.getMonth()?' other':''),...view==='month'?[el('span',d.getDate(),'number')]:[],...of(key))
-    grid.append(cell)
+    const key=isoDay(d),cell=block('calendarday'+(view==='month'&&d.getMonth()!==calendarTime.getMonth()?' other':''),...view==='month'?[el('span',d.getDate(),'number')]:[],...of(key))
+    cell.dataset.day=key;grid.append(cell)
    }
    box.append(block('scroll',grid))
   }
-  $('results').replaceChildren(box,calendarLegend(kind,shows))
+  $('results').replaceChildren(box,calendarLegend(kind,shows));markToday()
  }
- await load();if(gen===seq)redraw=load
+ const wait=()=>{clearTimeout(dayTimer);dayTimer=setTimeout(()=>{if(gen===seq){markToday();wait()}},untilTomorrow()+1000)}
+ await load();if(gen===seq){redraw=load;wait()}
 }
