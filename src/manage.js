@@ -1,7 +1,7 @@
 async function fileBrowser(gen){
  tool('Refresh','Refresh',render)
  tool('Library','Library',()=>go('Library'))
- tool('Import','Manual Import',()=>go('Manual Import',q))
+ tool('Import','Manual Import',()=>manualImport(q.replace(/\/+$/,'')))
  let d=await api('filesystem',{path:q&&!q.endsWith('/')?q+'/':q,includeFiles:1});if(gen!==seq)return
  const path=block('bar',link('All folders',()=>go('Files','/')),link('Media',()=>go('Files','media/')))
  let parts=q.startsWith('/')?['']:[]
@@ -21,7 +21,7 @@ function locateRemote(i={}){
   const file=v.file[0]==='/'?v.file:'inbox/'+v.file,row=(await api('importable',{folder:file})).find(r=>r.file===v.file)
   if(!row)throw Error('There is no video at '+file)
   if(row.done)throw Error('This file is already imported.')
-  $('modal').close();return go('Manual Import',file.split('/').slice(0,-1).join('/'))
+  return importFolder(file.split('/').slice(0,-1).join('/'))
  }))
 }
 async function profilePage(gen){
@@ -261,8 +261,8 @@ async function importBackup(){
   }
  }
  const finish=async done=>{
-  await render()
-  const show=()=>popup('Import finished',el('p',done.added+' added, '+done.updated+' updated and '+done.files+' files recognised. TMDB details follow during the next cycles.'),...done.notes.length?[el('h3','Needs your attention'),list(done.notes)]:[],page==='Setup'?actions(button('Continue setup',()=>go('Setup','indexers'),'primary')):'')
+  await render();const hasKey=!!(await api('options')).tmdb
+  const show=()=>popup('Import finished',el('p',done.added+' added, '+done.updated+' updated and '+done.files+' files recognised. '+(hasKey?'Their pictures and details come from TMDB one title after another, and appear by themselves. Large libraries take a while, because TMDB may only be asked so often.':'Save a TMDB key to get their pictures and details.')),hasKey?'':actions(button('Enter TMDB key',()=>go('Setup','tmdb'),'primary')),...done.notes.length?[el('h3','Needs your attention'),list(done.notes)]:[],done.left?.length?actions(button('Open Library Import',()=>go('Library Import','',done.app==='sonarr'?'series':'movie'),'primary')):'',page==='Setup'?actions(button('Continue setup',()=>go('Setup','indexers'),'primary')):'')
   // Another window that was opened meanwhile is finished first.
   if($('modal').open&&!$('content').querySelector('[role=progressbar]')){note('Import finished');$('modal').addEventListener('close',show,{once:true})}else show()
  }
@@ -270,14 +270,37 @@ async function importBackup(){
  // `send` asks the server about one source, with these parameters.
  const choose=async(send,saved)=>{
   const seen=await send({look:1}),name=seen.app==='sonarr'?'Sonarr':'Radarr',what=seen.app==='sonarr'?' series':' films'
-  const parts=[el('p','This '+name+(saved?' backup':'')+' has '+seen.titles+what+'. Choose the Slayarr folder that holds the same files as each root folder. No files are moved or changed.')]
-  if(seen.unknown.length)parts.push(el('p','These have no TMDB ID in '+name+'. They are imported, and you choose their TMDB match in the library afterwards:'),list(seen.unknown))
+  const parts=[el('p','This '+name+(saved?' backup':'')+' has '+seen.titles+what+'. Slayarr may know its folders under other names, so show it where the files are. If they are spread over several folders, add them all. No files are moved or changed.')]
+  if(seen.unknown.length)parts.push(el('p','These have no TMDB ID in '+name+'. They will not be imported. Use Library Import afterwards to choose the right match and add them:'),list(seen.unknown))
+  if(seen.lookups)parts.push(el('p','This version of Sonarr has no TMDB IDs. Slayarr looks them up at TMDB during the import, which takes about a second for each series. Series that TMDB does not find are left out, and you can add them with Library Import.'))
+  if(seen.lookups&&!(await api('options')).tmdb)return popup('Import from '+name,...parts,el('p','Save a TMDB key first, then import again.','warning'),actions(button('Enter TMDB key',()=>go('Setup','tmdb'),'primary')))
   parts.push(el('p','Settings and titles that are in both are replaced by those of '+name+'. Slayarr makes a backup of itself first.'))
-  popup('Import from '+name,...parts,form(seen.roots.map((r,i)=>['root'+i,r.path+' ('+r.titles+')',r.folder,'folder',true]),'Import',async chosen=>{
+  const labels=(await api('tags')).map(t=>t.title),picked=seen.roots.map(()=>[])
+  let count=0
+  const f=form([],'Import',async d=>{
+   const chosen=picked.map(own=>own.map(n=>({folder:d['folder'+n].trim().replace(/\/+$/,''),tags:d['tags'+n]})).filter(x=>x.folder))
+   // A mistake is told here, where it can be corrected.
+   for(const {folder,tags} of chosen.flat()){
+    const at=folder.lastIndexOf('/')+1,{directories}=await api('filesystem',{path:folder.slice(0,at)})
+    if(!/^media\/./.test(folder)||!directories.some(x=>x.name===folder.slice(at)))throw Error('There is no folder '+folder+'. Choose a folder inside media')
+    if(tags.split(',').some(t=>!/^[a-z0-9-]*$/i.test(t.trim())))throw Error('Tags can only have letters, digits and hyphens')
+   }
    const before=await api('import-progress')
    if(before.running)throw Error('An import is already running. Wait until it is done.')
-   await finish(await watch(name,before.number,send(Object.fromEntries(seen.roots.map((r,i)=>[r.path,chosen['root'+i]])))))
-  }))
+   await finish(await watch(name,before.number,send(Object.fromEntries(seen.roots.map((r,i)=>[r.path,JSON.stringify(chosen[i])])))))
+  })
+  seen.roots.forEach((r,i)=>{
+   const places=el('div')
+   const add=()=>{
+    const n=count++,first=!picked[i].length;picked[i].push(n)
+    const row=block('importplace',...form([['folder'+n,'Folder in Slayarr','','folder',first&&r.titles>0,{browse:true}],['tags'+n,'Tags for its titles, separated by commas']]).children)
+    if(!first)row.append(button('Remove',()=>{picked[i].splice(picked[i].indexOf(n),1);row.remove()}))
+    places.append(row);suggestTags(row.querySelector('[name=tags'+n+']'),labels)
+   }
+   add()
+   f.lastChild.before(raw(el('h3','Where are the files of '+r.path+'?')),el('small',r.titles+(seen.app==='sonarr'?' series':r.titles===1?' film':' films')),places,actions(button('Add another folder',add)))
+  })
+  popup('Import from '+name,...parts,f)
  }
  const now=await api('import-progress')
  if(now.running)return finish(await watch('Radarr or Sonarr',now.number))

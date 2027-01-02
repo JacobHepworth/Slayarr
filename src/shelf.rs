@@ -280,6 +280,7 @@ fn add(db: &mut Connection, source: &impl tmdb::Source, f: &Fields, folder: Opti
     let kind = get("kind");
     let tv = kind == "series";
     let monitor = get("monitor");
+    tags::check(get("tags"))?;
     let mut item = json!({
         "tmdbId": get("id").parse::<i64>().context("Choose a title")?,
         "qualityProfileId": get("target").parse::<i64>().context("Choose a quality profile")?,
@@ -325,7 +326,8 @@ fn add(db: &mut Connection, source: &impl tmdb::Source, f: &Fields, folder: Opti
     })
     .map_err(|e| anyhow::anyhow!("{}", e.root_cause()))?;
     let id = added[0]["id"].as_i64().context("The title was not added")?;
-    let kept = tags.into_inner();
+    let mut kept = tags.into_inner();
+    kept.extend(tags::read(&tags::typed(db, get("tags"))?));
     if !kept.is_empty() {
         let mids: Vec<i64> = db
             .prepare_cached(if tv { "SELECT d.media_id FROM details d JOIN api_ids a ON a.domain='series' AND a.label=d.series COLLATE NOCASE WHERE a.id=?" } else { "SELECT id FROM media WHERE id=?" })?

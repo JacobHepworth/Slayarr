@@ -23,7 +23,7 @@ Slayarr aims to behave like Radarr for films and like Sonarr for series. Where t
 | Connections | Webhook, Custom Script, Email, all message services, and Plex, Emby, Jellyfin, Kodi and Synology Indexer |
 | Tags and auto tagging | Every upstream condition |
 | Calendar | Month, week, forecast, day and agenda, and feeds. Days only, without broadcast times |
-| Backups | Create, schedule, verify and restore, and import from recent versions of Radarr and Sonarr, by backup or from the running program through its API. The API leaves out passwords and keys |
+| Backups | Create, schedule, verify and restore, and import from a recent Radarr or from Sonarr, older versions included, by backup or from the running program through its API. The API leaves out passwords and keys |
 | Live updates | SignalR for both APIs |
 | APIs | Radarr v3, and Sonarr v3 and v5. Most operations of the upstream specifications have a handler |
 

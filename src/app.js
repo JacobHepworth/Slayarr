@@ -118,7 +118,7 @@ function lastingForm(name,keys,fields,label,fn){
 }
 async function change(path,d={}){let v=await api(path,d);$('modal').close();await render();note(v.message??(v.changes+' library changes'))}
 // Pages that will join another one stand next to it until then.
-const groups={Dashboard:[],Library:['Movies','Series','Add Movie','Add Series','Library Import','Manual Import','Discover','Collections','Statistics','Episodes','Files','Unlisted Files','Recycle Bin','Saved Filters'],Calendar:[],Activity:['Queue','History','Blocklist'],Wanted:['Missing','Cutoff Unmet'],Requests:['Users','Media Server','Request Settings'],Indexers:['Search','Indexer Statistics','Indexer History','Indexer Proxies','Applications','Sync Profiles','Indexer Flags'],Settings:['Media Management','Profiles','Quality','Custom Formats','Indexers','Download Clients','Import Lists','Connect','Metadata','Metadata Source','Tags','General','UI'],System:['Status','Tasks','Backup','Updates','Events','Log Files','Setup']}
+const groups={Dashboard:[],Library:['Movies','Series','Add Movie','Add Series','Library Import','Discover','Collections','Statistics','Episodes','Files','Unlisted Files','Recycle Bin','Saved Filters'],Calendar:[],Activity:['Queue','History','Blocklist'],Wanted:['Missing','Cutoff Unmet'],Requests:['Users','Media Server','Request Settings'],Indexers:['Search','Indexer Statistics','Indexer History','Indexer Proxies','Applications','Sync Profiles','Indexer Flags'],Settings:['Media Management','Profiles','Quality','Custom Formats','Indexers','Download Clients','Import Lists','Connect','Metadata','Metadata Source','Tags','General','UI'],System:['Status','Tasks','Backup','Updates','Events','Log Files','Setup']}
 const all=Object.entries(groups).flatMap(([k,v])=>[k,...v])
 const accent={Movies:'var(--movies)',Series:'var(--series)',Indexers:'var(--indexers)',Search:'var(--indexers)'}
 let page='',asked='',seq=0,q='',after='',stack=[],filter='',compact=localStorage.compact==='true'
@@ -147,10 +147,12 @@ function route(){address=location.href;let [name,p]=location.hash.slice(1).split
 else{try{name=decodeURIComponent(name)}catch{name='Dashboard'}}
 // Links to pages that have another name now.
 if(name==='Logs'&&/q=updates/.test(p)){name='Updates';p=''}
+// Manual Import is a window over the page in front.
+let opens;if(name==='Manual Import'){const v=new URLSearchParams(p);if(v.get('kind')==='auto')name='Library Import';else{opens=v.get('q')||'';name='Library';p='';history.replaceState(null,'','#Library');address=location.href}}
 name={Activity:'Queue',Wanted:'Missing',Delayed:'Queue','Root Folders':'Media Management','Quality Profiles':'Profiles','Language Profiles':'Profiles',Notifications:'Connect',Preferences:'UI','Auto Tagging':'Tags','Remote Path Mappings':'Download Clients',Logs:'Log Files',Commands:'Tasks'}[name]||name
 // Bulk Edit is the select mode of the library now.
 selectMode=name==='Bulk Edit';if(selectMode)name='Library'
-asked=new URLSearchParams(p).get('kind')||'';page=['Movies','Series'].includes(name)?'Library':[...all,...titlePages].includes(name)?name:'Dashboard';q=new URLSearchParams(p).get('q')||new URLSearchParams(p).get('term')||'';after='';stack=[];chosen.clear();filter=page==='Library'?({Movies:'movie',Series:'series'}[name]||new URLSearchParams(p).get('kind')||''):'';$('term').value=['Discover','Setup',...titlePages].includes(page)?'':q;document.body.classList.remove('open');$('modal').close();run(render)}
+asked=new URLSearchParams(p).get('kind')||'';page=['Movies','Series'].includes(name)?'Library':[...all,...titlePages].includes(name)?name:'Dashboard';q=new URLSearchParams(p).get('q')||new URLSearchParams(p).get('term')||'';after='';stack=[];chosen.clear();filter=page==='Library'?({Movies:'movie',Series:'series'}[name]||new URLSearchParams(p).get('kind')||''):'';$('term').value=['Discover','Setup',...titlePages].includes(page)?'':q;document.body.classList.remove('open');$('modal').close();run(opens===undefined?render:async()=>{await render();await(!opens||inFolder(opens)?manualImport(opens):importDownloads([{downloadId:opens}]))})}
 startSuggestions()
 function nav(){
 document.title=tr(page)+' • '+(prefs?.host.instanceName||'Slayarr');$('nav').replaceChildren()
@@ -176,10 +178,35 @@ const profileName=id=>qualities.find(q=>q[0]===id)?.[1]||'Profile '+id
 const qualityName=id=>id<0?'Missing':qualityNames.get(id)||'Unknown'
 const qualityBadge=i=>badge(qualityName(i.quality),i.quality<0?'bad':i.unmet?'blue':'good')
 let folderLists=0
-function suggestFolders(input){
+// Folders of the system, which hold no downloads.
+const systemFolders=/^(?:app|bin|boot|dev|etc|lib\d*|proc|root|run|sbin|sys|usr|var)$/
+// A window with the folders that exist. A name opens a folder, and Choose takes it. `pick` gets its path, `then` follows once
+// the window is closed. With `anywhere`, folders outside media are there, too.
+function chooseFolder(title,pick,{anywhere=false,at='',then}={}){
+ const body=el('div'),back=over(title,body),first=anywhere?'':'media/',read=async path=>(await api('filesystem',{path})).directories.map(x=>[x.name,path+x.name])
+ const take=async path=>{await pick(path);back();await then?.(path)}
+ const show=async at=>{
+  const rows=at?await read(at):[...(await read('./')).filter(([name])=>['media','inbox'].includes(name)).map(([name])=>[name,name]),...(await read('/')).filter(([name])=>!systemFolders.test(name))]
+  body.replaceChildren(at===first?'':actions(button('Up',()=>show(at==='media/'||at==='inbox/'||/^\/[^/]+\/$/.test(at)?first:at.replace(/[^/]+\/$/,''))),button('Use this folder',()=>take(at.slice(0,-1)))),at?raw(el('p',at)):'',
+   rows.length?block('setuplist',...rows.map(([name,path])=>block('dashrow',raw(link(name,()=>show(path+'/'))),button('Choose',()=>take(path))))):el('p',at==='media/'?'There is no folder inside media yet. Make one on your computer, in the folder that docker-compose.yml names for media under volumes, then open this window again.':'There are no folders in here.'))
+ }
+ return show(at||first)
+}
+// The same for a field of a form.
+function pickFolder(input,anywhere){
+ const typed=input.value.trim()
+ return chooseFolder('Choose Folder',()=>{},{anywhere,at:!anywhere&&/^media\/.*\//.test(typed)?typed.slice(0,typed.lastIndexOf('/')+1):'',then:path=>{input.value=path;input.dispatchEvent(new Event('input',{bubbles:true}));input.focus()}})
+}
+// Adds a folder that holds movies or series.
+const addFolder=(kind,then=render)=>chooseFolder(kind==='movie'?'Choose a folder for movies':'Choose a folder for series',path=>api('register-root',{kind,path}),{then})
+const addFolderButton=(kind,style='')=>button(kind==='movie'?'Add movie folder':'Add series folder',()=>addFolder(kind),style)
+// The server lists the usual folder while there is no other, even before it exists. It is only shown once it does.
+const realFolders=all=>all.length===1&&all[0].id===1&&!all[0].made?[]:all
+// `base` is where the suggestions start while nothing is typed.
+function suggestFolders(input,base=''){
  const list=el('datalist');list.id='folders-'+ ++folderLists;input.setAttribute('list',list.id);input.autocomplete='off'
  let shown
- const load=()=>{const at=input.value.slice(0,input.value.lastIndexOf('/')+1);if(at===shown)return;shown=at
+ const load=()=>{const at=input.value.slice(0,input.value.lastIndexOf('/')+1)||base;if(at===shown)return;shown=at
   api('filesystem',{path:at}).then(d=>{if(at===shown)list.replaceChildren(...d.directories.map(x=>{const o=el('option');o.value=/^\/|^$/.test(at)?x.path:at+x.name+'/';return o}))}).catch(()=>{shown=null})}
  input.addEventListener('focus',load);input.addEventListener('input',load)
  return list
@@ -196,9 +223,10 @@ if(Array.isArray(listed)&&listed.length)listed=[...listed,...(type.many?value:[v
 let x=Array.isArray(listed)?select(listed,type.many?'':value):el(type==='textarea'?'textarea':'input')
 if(type.many){x.multiple=true;for(const o of x.options)o.selected=value.map(String).includes(o.value)}
 else if(type==='textarea')x.value=value
-else if(!Array.isArray(type)){x.type=type;x.value=value;if(type==='folder'){x.type='text';l.append(suggestFolders(x))}}
+else if(!Array.isArray(type)){x.type=type;x.value=value;if(type==='folder'){x.type='text';l.append(suggestFolders(x,more?.browse===true?'media/':''))}}
 x.name=name;x.required=required;for(const k of ['min','max','step'])if(more?.[k]!==undefined)x[k]=more[k]
-l.append(x);into.append(explain(l,more))}
+if(more?.browse){if(more.browse===true)x.placeholder='media/…';l.append(block('withbutton',x,button('Browse',()=>pickFolder(x,more.browse==='anywhere'))))}else l.append(x)
+into.append(explain(l,more))}
 // Without a label, the page has the button.
 let b=el('button',label,'primary');if(label)f.append(actions(...f.querySelector('.extra')?[advancedButton()]:[],b))
 f.addEventListener('invalid',e=>{const fold=e.target.closest('details');if(fold)fold.open=true;if(e.target.closest('.extra'))setAdvanced(true)},true)
@@ -222,7 +250,7 @@ function displayTools(){tool('View',compact?'Table':'Compact',()=>{compact=!comp
 function scan(){return change('scan')}
 async function library(gen){
 let ep=page==='Episodes',view=filter||(ep?'episode':page==='Missing'?'missing':page==='Cutoff Unmet'?'cutoff':'wanted')
-tool('Refresh','Refresh & Scan',scan);tool('Add','Add New',()=>go('Add Series'));tool('Import','Manual Import',()=>go('Manual Import'))
+tool('Refresh','Refresh & Scan',scan);tool('Add','Add New',()=>go('Add Series'));tool('Import','Manual Import',()=>manualImport())
 let chosen=new Set()
 tool('Edit','Rename Selected',()=>previewRenames([...chosen]))
 tool('View','Quality Profile',()=>assignQuality([...chosen]))
@@ -292,7 +320,7 @@ staged=null;redraw=undefined
 clearTimeout(dashboardTimer);posterObserver.disconnect();let gen=++seq;if(quiet!==true)showLoading()
 try{
 if(!prefs){const data=await api('initialize.json');if(gen!==seq)return;prefs=data.preferences;countRequests();readBell();signsIn=!!data.signedIn;pageVersion=data.version;document.querySelector('#side footer').textContent=data.instanceName+' • '+data.version}await loadQualities();if(gen!==seq)return;listen();if(!linked)readSigns();keepDrafts();if(quiet===true)stage();else{behind=false;nav();note();for(let k of pageParts)$(k).replaceChildren()}
-let fn=({Requests:requestsPage,Users:peoplePage,'Media Server':mediaServerPage,'Request Settings':requestSettings,'Recycle Bin':recyclePage,'Media Management':mediaManagement,'Indexer Proxies':proxyPage,'Metadata':metadataPage,'Applications':applicationsPage,'Search':search,'Updates':updatesPage,'Log Files':logFilesPage,'Unlisted Files':unlisted,'Profiles':profilesPage,'Quality':qualityPage,'Sync Profiles':profilePage,'Indexer Flags':flagPage,'Files':fileBrowser,'Indexers':indexersPage,'Download Clients':clientsPage,'Saved Filters':savedFilters,'Queue':queuePage,'History':historyPage,'Blocklist':blocklistPage,'Missing':wantedPage,'Cutoff Unmet':wantedPage,'Tags':tagsPage,'Connect':connectPage,'Metadata Source':metadataSourcePage,'General':generalPage,'UI':uiPage,'Custom Formats':formatsPage,'Discover':discovery,'Collections':collectionsPage,'Import Lists':listsPage,'Add Movie':addPage,'Add Series':addPage,Setup:setupPage,Dashboard:dashboard,Library:mergedLibrary,Episodes:library,'Manual Import':manualImport,'Library Import':libraryImport,Calendar:calendar,Movie:titlePage,Show:titlePage,Status:statusPage,System:statusPage,Tasks:tasksPage,Backup:backupPage,Events:eventsPage,Statistics:statisticsPage})[page]||({Indexers:indexers,Settings:settingsHome})[parentPage()]
+let fn=({Requests:requestsPage,Users:peoplePage,'Media Server':mediaServerPage,'Request Settings':requestSettings,'Recycle Bin':recyclePage,'Media Management':mediaManagement,'Indexer Proxies':proxyPage,'Metadata':metadataPage,'Applications':applicationsPage,'Search':search,'Updates':updatesPage,'Log Files':logFilesPage,'Unlisted Files':unlisted,'Profiles':profilesPage,'Quality':qualityPage,'Sync Profiles':profilePage,'Indexer Flags':flagPage,'Files':fileBrowser,'Indexers':indexersPage,'Download Clients':clientsPage,'Saved Filters':savedFilters,'Queue':queuePage,'History':historyPage,'Blocklist':blocklistPage,'Missing':wantedPage,'Cutoff Unmet':wantedPage,'Tags':tagsPage,'Connect':connectPage,'Metadata Source':metadataSourcePage,'General':generalPage,'UI':uiPage,'Custom Formats':formatsPage,'Discover':discovery,'Collections':collectionsPage,'Import Lists':listsPage,'Add Movie':addPage,'Add Series':addPage,Setup:setupPage,Dashboard:dashboard,Library:mergedLibrary,Episodes:library,'Library Import':libraryImport,Calendar:calendar,Movie:titlePage,Show:titlePage,Status:statusPage,System:statusPage,Tasks:tasksPage,Backup:backupPage,Events:eventsPage,Statistics:statisticsPage})[page]||({Indexers:indexers,Settings:settingsHome})[parentPage()]
 await fn(gen);if(quiet===true&&gen===seq)unveil()
 }finally{if(gen===seq){staged=null;hideLoading()}}
 }

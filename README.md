@@ -8,7 +8,7 @@ Slayarr brings the jobs of Radarr, Sonarr and a request page together in one app
 
 It starts empty. You choose the sources, the download clients, the notifications and the media server it works with, and you can add more as your home lab grows.
 
-> **Version 0.1.4 is an alpha.** Things can break or change between versions. Make backups, and expect rough edges. What has been tested, and how, is in [Radarr and Sonarr parity](docs/radarr-sonarr.md#how-it-was-tested).
+> **Version 0.1.5 is an alpha.** Things can break or change between versions. Make backups, and expect rough edges. What has been tested, and how, is in [Radarr and Sonarr parity](docs/radarr-sonarr.md#how-it-was-tested).
 
 ## What it does
 
@@ -100,7 +100,7 @@ Slayarr sees three folders. They are created beside `docker-compose.yml`:
       - /srv/downloads:/downloads
 ```
 
-Films go to `media/Movies` and series to `media/Series`. If your folders have other names, add them under **Settings → Media Management → Add Root Folder**. An installation that still has `/app/inbox` in this file can keep it.
+Films go to `media/Movies` and series to `media/Series`. If your folders have other names, choose them under **Settings → Media Management** with **Add movie folder** and **Add series folder**. An installation that still has `/app/inbox` in this file can keep it.
 
 On a NAS, you may also want to set `user` in that file to the user and group that own these folders. Then start it:
 
@@ -139,7 +139,7 @@ Your files stay where they are, whichever way you choose.
 
 #### From Radarr and Sonarr
 
-Slayarr takes over titles, files, quality profiles, custom formats, tags, rules, settings, history and the blocklist. It needs Radarr 5 or Sonarr 4, or newer. There are two ways:
+Slayarr takes over titles, files, quality profiles, custom formats, tags, rules, settings, history and the blocklist. It needs Radarr 5 or newer, or Sonarr 3 or newer. There are two ways:
 
 | | From the running program | From a backup |
 | --- | --- | --- |
@@ -152,8 +152,8 @@ Slayarr takes over titles, files, quality profiles, custom formats, tags, rules,
 3. **From the running program:** enter its address, such as `http://192.168.1.10:7878` for Radarr or `http://192.168.1.10:8989` for Sonarr, with the URL base if it has one. Don't use `localhost`, which means Slayarr's own container. The API key is under **Settings → General** in Radarr and Sonarr. Slayarr only reads there, and doesn't save the key.
 
    **From a backup:** choose the file.
-4. Choose the Slayarr folder that belongs to each root folder, such as `media/Movies` for `/movies`, and choose **Import**. A large series library takes some minutes, because Slayarr asks for the episodes of each series in turn. A progress bar shows how far it is, with the time left. You can close that window, and the import goes on.
-5. Read the list at the end. It names everything that needs your attention, such as files that weren't found, or a series without a TMDB ID.
+4. For each root folder, choose where the same files are in Slayarr, such as `media/Movies` for `/movies`. You can choose several folders, each with tags for its titles. Then choose **Import**. Titles without a TMDB match are left out and named at the end, so that you can add them with **Library Import**. Older versions of Sonarr have no TMDB IDs, so save your TMDB key before you import from one. A large series library takes some minutes, because Slayarr asks for the episodes of each series in turn. A progress bar shows how far it is, with the time left. You can close that window, and the import goes on.
+5. Read the list at the end. It names everything that needs your attention, such as files that weren't found, or a series without a TMDB match. Pictures and details of the imported titles come from TMDB one title after another, which can take a few hours for a large library.
 6. After an import from the running program, enter the missing passwords and keys under **Settings → Download Clients** and **Settings → Indexers**, and switch those entries on. They stay off until then. In **Setup**, the next steps show what was imported, mark what needs a password or key, and have the rest filled in.
 7. Do the same for the other program.
 
@@ -163,7 +163,7 @@ Once you are happy with the result, stop Radarr and Sonarr. Otherwise both sides
 
 #### From folders
 
-Add your folders under **Settings → Media Management → Add Root Folder**, then open **Library Import**. It matches each folder with TMDB, and you correct what it got wrong.
+Open **Library Import** and choose the folder that has a folder for each title. It matches each folder with TMDB, and you correct what it got wrong.
 
 #### One by one
 
@@ -218,7 +218,7 @@ From here on, Slayarr works by itself: it reads the indexers every 30 minutes, s
 
 ## How it compares
 
-| Program | In 0.1.4 | More |
+| Program | In 0.1.5 | More |
 | --- | --- | --- |
 | Radarr, Sonarr | Most of what they do, in one application | [Parity and testing](docs/radarr-sonarr.md) |
 | Prowlarr | Parity isn't the goal. Indexers are managed in Slayarr itself, and its Cardigann engine runs the definition files of Prowlarr's indexers once you import them | [Prowlarr and the Cardigann engine](docs/prowlarr.md) |

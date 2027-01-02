@@ -415,7 +415,7 @@ fn block(db: &Connection, key: &str, until: i64, status: u16) -> Result<()> {
 }
 /// The service certainly did not act on the request, so it can be sent again later.
 #[derive(Debug)]
-pub struct Refused(String);
+pub struct Refused(String, Option<i32>);
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -424,7 +424,26 @@ impl std::fmt::Display for Refused {
 impl std::error::Error for Refused {}
 /// A service said in its own words that it did not do what was asked.
 pub fn refused(why: impl Into<String>) -> anyhow::Error {
-    Refused(why.into()).into()
+    Refused(why.into(), None).into()
+}
+/// No answer came at all.
+#[derive(Debug)]
+struct Silent(String, Option<i32>);
+impl std::fmt::Display for Silent {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Silent {}
+/// Curl's exit code, when a request failed because no answer came.
+pub fn silence(e: &anyhow::Error) -> Option<i32> {
+    e.downcast_ref::<Refused>().and_then(|r| r.1).or_else(|| e.downcast_ref::<Silent>()?.1)
+}
+/// Whether requests to this address go through the proxy or the tunnel.
+pub fn proxied(url: &str) -> bool {
+    let Ok((name, port)) = address(url) else { return false };
+    let scheme = if url.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("https:")) { "https" } else { "http" };
+    NETWORK.read().is_ok_and(|n| n.proxy.as_ref().is_some_and(|p| !p.skips(scheme, &name, port)))
 }
 /// The service answered with another address. Only callers that follow it look inside.
 #[derive(Debug)]
@@ -550,6 +569,17 @@ pub fn remaining() -> Result<i64> {
         .max(budget_wait(&db, now)?)
         .max(0))
 }
+/// Whether TMDB may be asked for what nobody waits for. A third of each hour's requests is left for posters, searches
+/// and what people do.
+pub fn tmdb_idle() -> Result<bool> {
+    let db = store()?;
+    let now = clock()?;
+    if paused(&db, TMDB)? || until(&db, TMDB)? > now {
+        return Ok(false);
+    }
+    let used: i64 = db.query_row("SELECT coalesce(sum(requests),0) FROM tmdb_usage WHERE stamp>=?", [now - 3600], |r| r.get(0))?;
+    Ok(used < HOURLY * 2 / 3)
+}
 pub fn run(url: &str, send: impl FnOnce() -> Result<std::process::Output>) -> Result<Vec<u8>> {
     Ok(run_as(host(url)?, send)?.0)
 }
@@ -585,10 +615,11 @@ impl Attempt {
     fn unanswered(&self) -> anyhow::Error {
         let note = format!("Provider connection failed. Requests paused for {} seconds.", self.delay);
         // Curl's codes for an unknown host and a refused connection.
-        if self.out.as_ref().is_ok_and(|r| matches!(r.status.code(), Some(6 | 7))) {
-            Refused(note).into()
+        let code = self.out.as_ref().ok().and_then(|r| r.status.code());
+        if matches!(code, Some(6 | 7)) {
+            Refused(note, code).into()
         } else {
-            anyhow::anyhow!(note)
+            Silent(note, code).into()
         }
     }
 }
@@ -601,7 +632,7 @@ fn run_as(
     match done.status {
         401 | 403 => Err(Refused(format!(
             "Provider denied access. Check credentials and permissions. Requests paused for {delay} seconds."
-        ))
+        ), None)
         .into()),
         429 => bail!("Provider rate limit reached. Requests paused for {delay} seconds."),
         0 => Err(done.unanswered()),

@@ -11,7 +11,9 @@ pub struct App {
     pub name: &'static str,
     files: &'static [&'static str],
     /// The number of its database. Older versions keep some settings in other tables.
-    pub oldest: i64,
+    oldest: i64,
+    /// The same of a running one, whose API changed less.
+    pub served: i64,
     pub titles: &'static str,
     folder: &'static str,
     pub exclusions: (&'static str, &'static str, &'static str),
@@ -22,6 +24,7 @@ pub const RADARR: App = App {
     name: "Radarr",
     files: &["radarr.db"],
     oldest: 229,
+    served: 229,
     titles: "Movies",
     folder: "media/Movies",
     exclusions: ("ImportExclusions", "exclusions", "tmdbId"),
@@ -31,12 +34,17 @@ pub const SONARR: App = App {
     key: "sonarr",
     name: "Sonarr",
     files: &["sonarr.db", "nzbdrone.db"],
-    // The first with TMDB IDs and size limits in profiles.
-    oldest: 207,
+    // The last that renamed a table or changed how one is written. What came later is filled in.
+    oldest: 162,
+    served: 0,
     titles: "Series",
     folder: "media/Series",
     exclusions: ("ImportListExclusions", "importlistexclusion", "tvdbId"),
 };
+/// The databases of Sonarr that were the first with TMDB IDs, with size limits in profiles, and without language profiles.
+const IDS: i64 = 206;
+const SIZES: i64 = 207;
+const NO_LANGUAGE_PROFILES: i64 = 175;
 /// Columns that hold JSON.
 const PACKED: [&str; 15] = [
     "tags", "items", "formatItems", "specifications", "settings", "quality", "languages", "required", "ignored", "data", "filters", "indexerIds", "seasons", "episodeIds",
@@ -76,6 +84,13 @@ impl Source {
             Self::Backup(b) => b.app,
             Self::Server(app, _) => app,
         }
+    }
+    fn version(&self) -> Result<i64> {
+        Ok(self.rows("VersionInfo")?.iter().filter_map(|r| r["version"].as_i64()).max().unwrap_or(0))
+    }
+    /// Whether this is a Sonarr from before this version of its database.
+    fn before(&self, version: i64) -> Result<bool> {
+        Ok(self.app().tv && self.version()? < version)
     }
     fn rows(&self, table: &str) -> Result<Vec<Value>> {
         match self {
@@ -181,7 +196,7 @@ fn root_of(path: &str, roots: &[String]) -> String {
         .cloned()
         .unwrap_or_else(|| path.rsplit_once('/').map_or(String::new(), |p| p.0.to_owned()))
 }
-/// The folder of Slayarr that most likely is this one. The person may choose another.
+/// The folder of Slayarr that most likely is this one. Only for other programs that restore a backup, because nobody can be asked then.
 fn likely(app: &App, root: &str) -> Result<String> {
     if let Ok(own) = Path::new(root).strip_prefix(std::env::current_dir()?)
         && own.starts_with("media")
@@ -198,6 +213,10 @@ fn likely(app: &App, root: &str) -> Result<String> {
     }
     Ok(app.folder.into())
 }
+/// A folder of Slayarr as the APIs write it.
+fn whole(folder: &str) -> Result<String> {
+    Ok(plain(&std::env::current_dir()?.join(folder).to_string_lossy()))
+}
 fn known_roots(backup: &Source) -> Result<Vec<String>> {
     Ok(backup.rows("RootFolders")?.iter().map(|r| plain(word(r, "path"))).collect())
 }
@@ -209,18 +228,60 @@ fn roots_in(backup: &Source, known: &[String]) -> Result<BTreeMap<String, i64>> 
     }
     Ok(out)
 }
+/// A folder of Slayarr that holds titles of a root folder, and the tags they get.
+struct Home {
+    folder: String,
+    labels: String,
+    tags: Vec<i64>,
+}
+/// What the person chose for a root folder: one folder, or a list of `{"folder","tags"}`.
+fn homes(app: &App, root: &str, titles: i64, chosen: Option<&String>) -> Result<Vec<Home>> {
+    let given: Vec<(String, String)> = match chosen.map(|s| s.trim()) {
+        None => {
+            let folder = likely(app, root)?;
+            // The usual folder is otherwise made when the first title arrives.
+            if folder == app.folder {
+                std::fs::create_dir_all(&folder)?;
+            }
+            vec![(folder, String::new())]
+        }
+        Some(list) if list.starts_with('[') => {
+            let list: Vec<Value> = serde_json::from_str(list).context("Invalid list of folders")?;
+            list.iter().map(|v| (word(v, "folder").trim().to_owned(), word(v, "tags").to_owned())).collect()
+        }
+        Some(folder) => vec![(folder.to_owned(), String::new())],
+    };
+    let mut out: Vec<Home> = vec![];
+    for (chosen, labels) in given.into_iter().filter(|(folder, _)| !folder.is_empty()) {
+        ensure!(Path::new(&chosen).is_dir(), "There is no folder {chosen}. Choose a folder inside media");
+        let folder = files::scoped(&chosen).with_context(|| format!("{chosen} can't be used. Choose a folder inside media"))?;
+        ensure!(folder.starts_with("media"), "{chosen} can't be used. Choose a folder inside media");
+        tags::check(&labels)?;
+        let folder = plain(&folder.to_string_lossy());
+        ensure!(out.iter().all(|h| h.folder != folder), "{folder} is chosen twice for {root}");
+        out.push(Home { folder, labels, tags: vec![] });
+    }
+    ensure!(titles == 0 || !out.is_empty(), "Choose a folder for {root}");
+    Ok(out)
+}
 fn look(backup: &Source) -> Result<Value> {
     let known = known_roots(backup)?;
     let roots = roots_in(backup, &known)?;
-    let rows = roots.iter().map(|(path, n)| Ok(json!({"path":path,"folder":likely(backup.app(), path)?,"titles":n}))).collect::<Result<Vec<_>>>()?;
+    let rows = roots.iter().map(|(path, n)| json!({"path":path,"titles":n})).collect::<Vec<_>>();
     let unknown: Vec<Value> = if backup.app().tv {
         backup.rows("Series")?.into_iter().filter(|r| r["tmdbId"].as_i64().unwrap_or(0) <= 0).map(|r| r["title"].clone()).collect()
     } else {
         vec![]
     };
-    Ok(json!({"app":backup.app().key,"titles":roots.values().sum::<i64>(),"unknown":unknown,"roots":rows}))
+    let mut out = json!({"app":backup.app().key,"titles":roots.values().sum::<i64>(),"unknown":unknown,"roots":rows});
+    if backup.before(IDS)? {
+        // It knows no TMDB ID at all, so the import looks them up.
+        out["unknown"] = json!([]);
+        out["lookups"] = json!(unknown.len());
+    }
+    Ok(out)
 }
-/// `f` names the folder in Slayarr for each root folder of the backup. With "look" nothing is changed.
+/// `f` names the folders in Slayarr for each root folder of the backup, as `homes` reads them. With "look" nothing is changed.
 pub fn run(db: &mut Connection, bytes: &[u8], f: &Fields) -> Result<Value> {
     let backup = Source::Backup(Backup::open(bytes)?);
     if f.contains_key("look") {
@@ -257,42 +318,58 @@ pub fn weight(app: &App) -> f64 {
 }
 fn take(db: &mut Connection, backup: Source, f: &Fields) -> Result<Value> {
     let app = backup.app();
+    if backup.before(IDS)? && catalog::option(db, "tmdb")?.is_empty() {
+        bail!("This version of Sonarr has no TMDB IDs, so Slayarr has to look them up. Save a TMDB key first, under Settings, Metadata Source, then import again. Nothing was changed");
+    }
     let known = known_roots(&backup)?;
     let mut roots = HashMap::new();
-    for root in roots_in(&backup, &known)?.into_keys() {
-        let chosen = f.get(&root).map_or_else(|| likely(app, &root), |s| Ok(s.trim().to_owned()))?;
-        // The usual folder is otherwise made when the first film arrives.
-        if chosen == app.folder {
-            std::fs::create_dir_all(&chosen)?;
+    for (root, titles) in roots_in(&backup, &known)? {
+        let homes = homes(app, &root, titles, f.get(&root))?;
+        if !homes.is_empty() {
+            roots.insert(root, homes);
         }
-        let folder = files::scoped(&chosen).with_context(|| format!("{chosen} can't be used. Choose a folder inside media"))?;
-        ensure!(folder.starts_with("media") && folder.is_dir(), "There is no folder {chosen}. Choose a folder inside media");
-        roots.insert(root, plain(&folder.to_string_lossy()));
     }
     headway::step("Making a backup of Slayarr");
     maintenance::snapshot(db, "before-restore")?;
     headway::step("Importing settings");
-    let mut work = Work { app, backup, known, roots, notes: vec![], tags: HashMap::new(), formats: HashMap::new(), profiles: HashMap::new(), clients: HashMap::new(), indexers: HashMap::new(), mids: HashMap::new() };
+    let mut work = Work { app, backup, known, roots, housed: HashMap::new(), sizes: HashMap::new(), notes: vec![], left: vec![], tags: HashMap::new(), formats: HashMap::new(), profiles: HashMap::new(), clients: HashMap::new(), indexers: HashMap::new(), mids: HashMap::new() };
     work.settings(db)?;
     headway::advance(headway::SETTINGS);
     let done = if app.tv { work.shows(db)? } else { work.films(db)? };
+    if !work.left.is_empty() {
+        let (n, one) = (work.left.len(), work.left.len() == 1);
+        let what = match (app.tv, one) {
+            (true, _) => "series",
+            (false, true) => "film",
+            (false, false) => "films",
+        };
+        work.notes.insert(0, format!("{n} {what} without a TMDB match {} not imported: {}. Use Library Import to choose the right match and add {}", if one { "was" } else { "were" }, work.left.join(", "), if one { "it" } else { "them" }));
+    }
     headway::step("Importing rules");
     work.rules(db)?;
     headway::step("Importing history");
     work.past(db)?;
     headway::step("Finishing");
     commands::insert(db, if app.tv { "RescanSeries" } else { "RescanMovie" }, "normal", None)?;
+    // The scheduler tries the same every minute, so a failure here doesn't matter.
+    let _ = tmdb::catch_up(db);
     db.execute("INSERT INTO events(note) VALUES(?)", [format!("Imported from {}: {} titles added, {} updated", app.name, done[0], done[1])])?;
-    Ok(json!({"app":app.key,"added":done[0],"updated":done[1],"files":done[2],"notes":work.notes}))
+    Ok(json!({"app":app.key,"added":done[0],"updated":done[1],"files":done[2],"left":work.left,"notes":work.notes}))
 }
 struct Work {
     app: &'static App,
     backup: Source,
     known: Vec<String>,
     /// From root folders of the backup to folders of Slayarr.
-    roots: HashMap<String, String>,
+    roots: HashMap<String, Vec<Home>>,
+    /// Which of the folders of its root a title is in, by its path in the backup. The first one if it is not here.
+    housed: HashMap<String, usize>,
+    /// Size limits by quality, from a Sonarr that has none in its profiles.
+    sizes: HashMap<i64, Value>,
     /// What needs the person's attention.
     notes: Vec<String>,
+    /// Titles that TMDB doesn't know by their IDs. They are left for Library Import.
+    left: Vec<String>,
     // From the IDs of the backup to those of Slayarr.
     tags: HashMap<i64, i64>,
     formats: HashMap<i64, i64>,
@@ -392,16 +469,46 @@ impl Work {
     fn tags_of(&self, v: &Value) -> Vec<i64> {
         v["tags"].as_array().into_iter().flatten().filter_map(|n| self.tags.get(&n.as_i64()?).copied()).collect()
     }
-    /// Where a folder or file of the backup is in Slayarr.
-    fn place(&self, path: &str) -> Result<PathBuf> {
-        let path = plain(path);
-        let root = root_of(&path, &self.known);
-        let to = self.roots.get(&root).context("Unknown folder")?;
-        Ok(Path::new(to).join(path[root.len()..].trim_matches('/')))
+    /// The folders that a title may be in, and its own path in each of them.
+    fn homes(&self, path: &str) -> Result<(&[Home], String)> {
+        let root = root_of(path, &self.known);
+        let homes = self.roots.get(&root).context("Unknown folder")?;
+        Ok((homes, path[root.len()..].trim_matches('/').to_owned()))
     }
+    /// Finds out which folder a title is in: the one with the most of its files, or else the first that has its folder.
+    fn house(&mut self, path: &str, files: &[String]) -> Result<()> {
+        let path = plain(path);
+        let (homes, rest) = self.homes(&path)?;
+        if homes.len() > 1 {
+            let found = |home: &Home| {
+                let folder = Path::new(&home.folder).join(&rest);
+                (files.iter().filter(|f| folder.join(f).is_file()).count(), folder.is_dir())
+            };
+            // The last of equals wins, so they are looked at from the end.
+            let best = (0..homes.len()).rev().max_by_key(|n| found(&homes[*n])).unwrap_or(0);
+            self.housed.insert(path, best);
+        }
+        Ok(())
+    }
+    fn home(&self, path: &str) -> Result<(&Home, PathBuf)> {
+        let path = plain(path);
+        let (homes, rest) = self.homes(&path)?;
+        let home = homes.get(self.housed.get(&path).copied().unwrap_or(0)).context("Unknown folder")?;
+        Ok((home, Path::new(&home.folder).join(rest)))
+    }
+    /// Where the folder of a title is in Slayarr.
+    fn place(&self, path: &str) -> Result<PathBuf> {
+        Ok(self.home(path)?.1)
+    }
+    /// The tags of a title, with those of the folder it is in.
+    fn tags_in(&self, row: &Value) -> Result<String> {
+        let home = self.home(word(row, "path"))?.0;
+        Ok(tags::store(self.tags_of(row).into_iter().chain(home.tags.iter().copied())))
+    }
+    /// The folder in which something new for a root folder goes.
     fn root(&self, path: &str) -> Result<String> {
-        let to = self.roots.get(&plain(path)).context("Unknown root folder")?;
-        Ok(plain(&std::env::current_dir()?.join(to).to_string_lossy()))
+        let to = self.roots.get(&plain(path)).and_then(|all| all.first()).context("No folder was chosen for its root folder")?;
+        whole(&to.folder)
     }
     /// Save something with a name of its own. One of the same name with other contents belongs to
     /// something else and stays, and the new one says where it comes from.
@@ -428,6 +535,15 @@ impl Work {
                 Ok(id) => _ = self.tags.insert(row["id"].as_i64().unwrap_or(0), id),
                 Err(e) => self.note("Tag", word(&row, "label"), e),
             }
+        }
+        for home in self.roots.values_mut().flatten() {
+            home.tags = tags::read(&tags::typed(db, &home.labels)?);
+        }
+        if self.backup.before(NO_LANGUAGE_PROFILES)? {
+            self.notes.push("This Sonarr has language profiles and preferred words, which were not imported. Custom formats and the audio settings of Slayarr do the same".into());
+        }
+        if self.backup.before(SIZES)? {
+            self.sizes = self.backup.rows("QualityDefinitions")?.into_iter().filter_map(|r| Some((r["quality"].as_i64()?, r))).collect();
         }
         for row in self.backup.rows("CustomFormats")? {
             let saved = conditions(self.app, &row["specifications"]).and_then(|all| {
@@ -468,8 +584,7 @@ impl Work {
                 Err(e) => self.note("Quality profile", word(&row, "name"), e),
             }
         }
-        let mut folders: Vec<String> = self.known.iter().filter_map(|r| self.roots.get(r)).cloned().collect();
-        folders.extend(self.roots.values().cloned());
+        let mut folders: Vec<String> = self.roots.values().flatten().map(|h| h.folder.clone()).collect();
         folders.sort();
         folders.dedup();
         for folder in folders {
@@ -485,22 +600,22 @@ impl Work {
         self.servers(db)
     }
     fn profile(&self, db: &Connection, row: &Value) -> Result<Value> {
-        fn item(v: &Value, tv: bool) -> Value {
+        fn item(v: &Value, tv: bool, sizes: &HashMap<i64, Value>) -> Value {
             match v["items"].as_array().filter(|a| !a.is_empty()) {
-                Some(all) => json!({"id":v["id"],"name":v["name"],"allowed":v["allowed"],"items":all.iter().map(|v| item(v, tv)).collect::<Vec<_>>()}),
+                Some(all) => json!({"id":v["id"],"name":v["name"],"allowed":v["allowed"],"items":all.iter().map(|v| item(v, tv, sizes)).collect::<Vec<_>>()}),
                 None => {
                     let id = v["quality"].as_i64().unwrap_or(0);
                     let mut out = json!({"quality":{"id":id,"name":grade::name(id, tv)},"items":[],"allowed":v["allowed"]});
                     for size in ["minSize", "maxSize", "preferredSize"] {
-                        if tv && v.get(size).is_some() {
-                            out[size] = v[size].clone();
+                        if let Some(limit) = v.get(size).or_else(|| sizes.get(&id)?.get(size)).filter(|_| tv) {
+                            out[size] = limit.clone();
                         }
                     }
                     out
                 }
             }
         }
-        let item = |v: &Value| item(v, self.app.tv);
+        let item = |v: &Value| item(v, self.app.tv, &self.sizes);
         let mut schema = read(db, self.app, "qualityprofile/schema")?;
         let mut scores = schema["formatItems"].take();
         for given in row["formatItems"].as_array().into_iter().flatten() {
@@ -681,11 +796,17 @@ impl Work {
         for row in self.backup.rows("Movies")? {
             let id = row["id"].as_i64().unwrap_or(0);
             let Some(info) = row["movieMetadataId"].as_i64().and_then(|n| about.get(&n)) else { continue };
+            if info["tmdbId"].as_i64().unwrap_or(0) <= 0 {
+                self.left.push(word(info, "title").to_owned());
+                continue;
+            }
             let mut own = files.remove(&id).unwrap_or_default();
             own.sort_by_key(|f| f["id"] != row["movieFileId"]);
             let mut file = None;
+            let names: Vec<String> = own.first().map(|f| plain(word(f, "relativePath"))).into_iter().collect();
+            self.house(word(&row, "path"), &names)?;
             if let Some(body) = own.into_iter().next() {
-                let path = self.place(&format!("{}/{}", plain(word(&row, "path")), plain(word(&body, "relativePath"))))?;
+                let path = self.place(word(&row, "path"))?.join(&names[0]);
                 if path.is_file() {
                     file = Some((plain(&path.to_string_lossy()), body));
                 } else {
@@ -757,7 +878,7 @@ impl Work {
         let minimum = ["tba", "announced", "inCinemas", "released"].get(row["minimumAvailability"].as_u64().unwrap_or(3) as usize).unwrap_or(&"released");
         availability::set(db, mid, &json!(minimum))?;
         db.prepare_cached("UPDATE media SET monitored=?,tags=?,target=? WHERE id=?")?
-            .execute(params![on(row, "monitored"), tags::store(self.tags_of(row)), profile, mid])?;
+            .execute(params![on(row, "monitored"), self.tags_in(row)?, profile, mid])?;
         db.prepare_cached("UPDATE title_times SET added=coalesce(?,added),searched=coalesce(?,searched) WHERE media_id=?")?
             .execute(params![when(db, &row["added"])?, when(db, &row["lastSearchTime"])?, mid])?;
         // A film that has another file here keeps it, and its folder.
@@ -767,8 +888,7 @@ impl Work {
         }
         folders::keep_film(db, mid, &folder)?;
         db.prepare_cached("DELETE FROM root_assignment WHERE kind='movie' AND tmdb=?")?.execute([tmdb])?;
-        let root = root_of(&plain(word(row, "path")), &self.known);
-        roots::assign(db, "movie", tmdb, &json!({"rootFolderPath":self.root(&root)?}))?;
+        roots::assign(db, "movie", tmdb, &json!({"rootFolderPath":whole(&self.home(word(row, "path"))?.0.folder)?}))?;
         let Some((path, body)) = file else { return Ok((mid, linked.is_none(), false)) };
         keep_file(db, self.app, &[mid], path, body)?;
         Ok((mid, linked.is_none(), true))
@@ -786,11 +906,18 @@ impl Work {
         // Looking for files can be slow, so it happens before anything is locked.
         let mut plans = vec![];
         headway::step("Looking for the files");
-        for row in self.backup.rows("Series")? {
+        let rows = self.backup.rows("Series")?;
+        for row in &rows {
+            let own = files.get(&row["id"].as_i64().unwrap_or(0)).into_iter().flatten();
+            self.house(word(row, "path"), &own.map(|f| plain(word(f, "relativePath"))).collect::<Vec<_>>())?;
+        }
+        for row in self.identify(db, rows)? {
             let id = row["id"].as_i64().unwrap_or(0);
             let (mut found, mut lost) = (HashMap::new(), 0);
-            for body in files.remove(&id).unwrap_or_default() {
-                let path = self.place(&format!("{}/{}", plain(word(&row, "path")), plain(word(&body, "relativePath"))))?;
+            let own = files.remove(&id).unwrap_or_default();
+            let place = self.place(word(&row, "path"))?;
+            for body in own {
+                let path = place.join(plain(word(&body, "relativePath")));
                 if path.is_file() {
                     found.insert(body["id"].as_i64().unwrap_or(0), (plain(&path.to_string_lossy()), body));
                 } else {
@@ -798,7 +925,7 @@ impl Work {
                 }
             }
             if lost > 0 {
-                let folder = plain(&self.place(word(&row, "path"))?.to_string_lossy());
+                let folder = plain(&place.to_string_lossy());
                 self.notes.push(format!("{lost} {} of {} not found in {folder}", if lost == 1 { "file" } else { "files" }, [word(&row, "title"), if lost == 1 { " was" } else { " were" }].concat()));
             }
             plans.push((row, episodes.remove(&id).unwrap_or_default(), found));
@@ -815,9 +942,6 @@ impl Work {
                     self.mids.extend(mids);
                     done[usize::from(!new)] += 1;
                     done[2] += found.len();
-                    if row["tmdbId"].as_i64().unwrap_or(0) <= 0 {
-                        self.notes.push(format!("{} has no TMDB ID in {}. Choose its TMDB match in the library", word(&row, "title"), self.app.name));
-                    }
                 }
                 Err(e) => {
                     tx.execute_batch("ROLLBACK TO show")?;
@@ -829,22 +953,78 @@ impl Work {
         tx.commit()?;
         Ok(done)
     }
+    /// The series that have a TMDB ID. One without gets that of the library if it is there, and that of TheTVDB's ID if
+    /// the Sonarr is from before TMDB IDs. The others are left out.
+    fn identify(&mut self, db: &Connection, rows: Vec<Value>) -> Result<Vec<Value>> {
+        use rusqlite::OptionalExtension;
+        let source = if self.backup.before(IDS)? { Some(tmdb::Tmdb::new(db)?) } else { None };
+        let all = rows.len();
+        if source.is_some() {
+            headway::expect(all as f64 * headway::REQUEST);
+        }
+        let mut good = vec![];
+        let (mut stopped, mut missed) = (None, 0);
+        for (n, mut row) in rows.into_iter().enumerate() {
+            if source.is_some() {
+                headway::step(format!("Looking up series at TMDB: {} of {all}", n + 1));
+                headway::advance(headway::REQUEST);
+            }
+            if row["tmdbId"].as_i64().unwrap_or(0) > 0 {
+                good.push(row);
+                continue;
+            }
+            // An import before this one may have asked already, or the person chose the match.
+            let place = folders::chosen(db, &self.place(word(&row, "path"))?.to_string_lossy())?;
+            let mut found: Option<i64> = db
+                .prepare_cached("SELECT s.tmdb FROM series_folders f JOIN shows s ON s.series=f.series COLLATE NOCASE WHERE f.path=?")?
+                .query_row([plain(&place.to_string_lossy())], |r| r.get(0))
+                .optional()?;
+            if found.is_none()
+                && let Some(source) = &source
+                && let Some(tvdb) = row["tvdbId"].as_i64().filter(|n| *n > 0)
+            {
+                if stopped.is_none() {
+                    match tmdb::elsewhere(source, "tvdb", &tvdb.to_string(), true) {
+                        Ok(id) => found = id,
+                        Err(e) => stopped = Some(e),
+                    }
+                }
+                // Nobody knows yet whether TMDB has it.
+                if stopped.is_some() {
+                    missed += 1;
+                    headway::advance(headway::SHOW);
+                    continue;
+                }
+            }
+            match found {
+                Some(id) => {
+                    row["tmdbId"] = json!(id);
+                    good.push(row);
+                }
+                None => {
+                    self.left.push(word(&row, "title").to_owned());
+                    headway::advance(headway::SHOW);
+                }
+            }
+        }
+        if let Some(e) = stopped {
+            self.notes.push(format!("TMDB stopped answering, so {missed} series were not imported: {e}. Import again later to add them"));
+        }
+        Ok(good)
+    }
     /// Episodes by their ID in the backup, and whether the series is new.
     fn show(&self, db: &Connection, row: &Value, episodes: &[Value], found: &HashMap<i64, (String, Value)>) -> Result<(HashMap<i64, i64>, bool)> {
         use rusqlite::OptionalExtension;
         let title = word(row, "title").trim();
         ensure!(!title.is_empty(), "it has no title");
-        let tmdb = row["tmdbId"].as_i64().filter(|n| *n > 0);
+        let tmdb = row["tmdbId"].as_i64().filter(|n| *n > 0).context("it has no TMDB ID")?;
         let profile = *row["qualityProfileId"].as_i64().and_then(|n| self.profiles.get(&n)).context("its quality profile was not imported")?;
         let folder = folders::chosen(db, &self.place(word(row, "path"))?.to_string_lossy())?;
         let place = plain(&folder.to_string_lossy());
-        let linked: Option<String> = match tmdb {
-            Some(tmdb) => db.prepare_cached("SELECT series FROM shows WHERE tmdb=?")?.query_row([tmdb], |r| r.get(0)).optional()?,
-            None => None,
-        };
-        // Without an ID, only a series in the same folder is certainly the same.
+        let linked: Option<String> = db.prepare_cached("SELECT series FROM shows WHERE tmdb=?")?.query_row([tmdb], |r| r.get(0)).optional()?;
+        // One that isn't linked yet is certainly the same if it is in the same folder.
         let housed: Option<String> = db.prepare_cached("SELECT series FROM series_folders WHERE path=?")?.query_row([&place], |r| r.get(0)).optional()?;
-        let (name, new) = match linked.or(housed.filter(|name| tmdb.is_none() || !self.linked(db, name).unwrap_or(true))) {
+        let (name, new) = match linked.or(housed.filter(|name| !self.linked(db, name).unwrap_or(true))) {
             Some(name) => (name, false),
             None => {
                 let year = row["year"].as_i64().filter(|n| *n > 0).map_or(String::new(), |y| format!(" ({y})"));
@@ -869,12 +1049,10 @@ impl Work {
                 free.context("its name is taken")?
             }
         };
-        if let Some(tmdb) = tmdb {
-            let first = word(row, "firstAired").get(..10).unwrap_or_default();
-            db.execute("INSERT OR IGNORE INTO shows(tmdb,series,name,premiered,summary,target,specials) VALUES(?,?,?,?,'',?,1)", params![tmdb, name, title, first, profile])?;
-            db.execute("INSERT OR IGNORE INTO refresh_queue(kind,tmdb,due) VALUES('series',?,0)", [tmdb])?;
-            db.execute("DELETE FROM pending_links WHERE series=? COLLATE NOCASE", [&name])?;
-        }
+        let first = word(row, "firstAired").get(..10).unwrap_or_default();
+        db.execute("INSERT OR IGNORE INTO shows(tmdb,series,name,premiered,summary,target,specials) VALUES(?,?,?,?,'',?,1)", params![tmdb, name, title, first, profile])?;
+        db.execute("INSERT OR IGNORE INTO refresh_queue(kind,tmdb,due) VALUES('series',?,0)", [tmdb])?;
+        db.execute("DELETE FROM pending_links WHERE series=? COLLATE NOCASE", [&name])?;
         let mut mids = HashMap::new();
         let mut owners: HashMap<i64, Vec<i64>> = HashMap::new();
         // The choices of episodes only count while their series is monitored.
@@ -906,24 +1084,17 @@ impl Work {
                 owners.entry(file).or_default().push(mid);
             }
         }
-        ensure!(!mids.is_empty() || tmdb.is_some(), "it has no episodes and no TMDB ID");
-        if tmdb.is_none() && !self.linked(db, &name)? {
-            db.execute("INSERT OR IGNORE INTO pending_links(series) VALUES(?)", [&name])?;
-        }
         folders::keep_series(db, &name, &folder)?;
         folders::set_seasons(db, &name, on(row, "seasonFolder"))?;
-        if let Some(tmdb) = tmdb {
-            db.prepare_cached("DELETE FROM root_assignment WHERE kind='series' AND tmdb=?")?.execute([tmdb])?;
-            let root = root_of(&plain(word(row, "path")), &self.known);
-            roots::assign(db, "series", tmdb, &json!({"rootFolderPath":self.root(&root)?}))?;
-        }
+        db.prepare_cached("DELETE FROM root_assignment WHERE kind='series' AND tmdb=?")?.execute([tmdb])?;
+        roots::assign(db, "series", tmdb, &json!({"rootFolderPath":whole(&self.home(word(row, "path"))?.0.folder)?}))?;
         resolve::set_kind(db, &name, ["standard", "daily", "anime"].get(row["seriesType"].as_u64().unwrap_or(0) as usize).unwrap_or(&"standard"))?;
         // Sonarr has had a language for each series since version 5.
         if let Some(language) = row["language"].as_i64().and_then(|n| languages::from_app(n, true)).filter(|id| preferences::tmdb_language(*id).is_some()) {
             series::keep_language(db, &name, language, true)?;
         }
         collection::assign_series(db, &name, profile)?;
-        db.execute("UPDATE media SET tags=? WHERE id IN(SELECT media_id FROM details WHERE series=? COLLATE NOCASE)", params![tags::store(self.tags_of(row)), name])?;
+        db.execute("UPDATE media SET tags=? WHERE id IN(SELECT media_id FROM details WHERE series=? COLLATE NOCASE)", params![self.tags_in(row)?, name])?;
         for season in row["seasons"].as_array().into_iter().flatten() {
             if let Some(number) = season["seasonNumber"].as_i64() {
                 series::note_season(db, &name, number, on(season, "monitored"))?;
@@ -995,6 +1166,12 @@ impl Work {
         for name in ["enabled", "enableUsenet", "enableTorrent", "bypassIfHighestQuality", "bypassIfAboveCustomFormatScore", "removeTagsAutomatically", "airDateRestriction", "allowSeasonPackWithoutAllEpisodesAired"] {
             if row.get(name).is_some() {
                 body[name] = json!(on(row, name));
+            }
+        }
+        // Older versions separate the words with commas.
+        for name in ["required", "ignored"] {
+            if let Some(words) = row[name].as_str() {
+                body[name] = json!(words.split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>());
             }
         }
         if let Some(n) = row["preferredProtocol"].as_i64() {
@@ -1104,7 +1281,7 @@ impl Work {
             {
                 continue;
             }
-            let body = json!({"quality":quality_of(&row["quality"], app.tv).json(app.tv),"languages":languages_of(app, &row["languages"]),"data":row["data"],"downloadId":row["downloadId"]});
+            let body = json!({"quality":quality_of(&row["quality"], app.tv).json(app.tv),"languages":languages_of(app, &row),"data":row["data"],"downloadId":row["downloadId"]});
             tx.prepare_cached("INSERT INTO job_history(state,stamp) VALUES(?,datetime(?,'unixepoch'))")?.execute(params![state, time])?;
             tx.prepare_cached("INSERT INTO file_history(id,media_id,title,body) VALUES(?,?,?,?)")?
                 .execute(params![tx.last_insert_rowid(), mid, title, body.to_string()])?;
@@ -1124,8 +1301,10 @@ fn quality_of(v: &Value, tv: bool) -> grade::Grade {
         resolution_named: true,
     }
 }
-fn languages_of(app: &App, v: &Value) -> Vec<Value> {
-    v.as_array().into_iter().flatten().filter_map(|n| languages::from_app(n.as_i64()?, app.tv)).filter(|n| *n >= 0).map(languages::lang).collect()
+/// The languages of a file or an event. Older versions have only one.
+fn languages_of(app: &App, row: &Value) -> Vec<Value> {
+    let all = row["languages"].as_array().map_or(std::slice::from_ref(&row["language"]), Vec::as_slice);
+    all.iter().filter_map(|n| languages::from_app(n.as_i64()?, app.tv)).filter(|n| *n >= 0).map(languages::lang).collect()
 }
 /// Give titles a file, with what the backup knows about it.
 fn keep_file(db: &Connection, app: &App, mids: &[i64], path: &str, body: &Value) -> Result<()> {
@@ -1134,7 +1313,7 @@ fn keep_file(db: &Connection, app: &App, mids: &[i64], path: &str, body: &Value)
     let mut facts = json!({"indexerFlags":profiles::flags_from_app(body["indexerFlags"].as_u64().unwrap_or(0), tv),
         "revision":{"version":grade.version,"real":grade.real,"isRepack":grade.repack}});
     // Without a known language it is read from the file name.
-    let spoken = languages_of(app, &body["languages"]);
+    let spoken = languages_of(app, body);
     if !spoken.is_empty() {
         facts["languages"] = json!(spoken);
     }

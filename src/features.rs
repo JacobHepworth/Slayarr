@@ -65,7 +65,12 @@ pub fn run(db: &mut Connection, path: &str, f: &Fields) -> Result<Value> {
             };
             match path {
                 "managed-roots" => {
-                    return roots::listing(db, get("kind"), version, get("full") == "1");
+                    let mut all = roots::listing(db, get("kind"), version, get("full") == "1")?;
+                    // The usual folder is listed before it exists.
+                    for row in all.as_array_mut().into_iter().flatten() {
+                        row["made"] = json!(row["path"].as_str().is_some_and(|p| std::path::Path::new(p).is_dir()));
+                    }
+                    return Ok(all);
                 }
                 "register-root" => {
                     roots::write(
@@ -564,6 +569,9 @@ pub fn run(db: &mut Connection, path: &str, f: &Fields) -> Result<Value> {
                 if f.contains_key(client) || f.contains_key(&format!("{client}_key")) {
                     outbound::settings_saved(&option(db, client)?)?;
                 }
+            }
+            if f.get("tmdb").is_some_and(|key| !key.is_empty()) {
+                tmdb::catch_up(db)?;
             }
             "Settings saved".into()
         }

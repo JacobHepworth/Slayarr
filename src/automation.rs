@@ -1660,6 +1660,9 @@ pub fn start() -> Result<std::thread::JoinHandle<()>> {
             if let Err(e) = tmdb::expire(&db) {
                 let _ = event(&db, &format!("Metadata cleanup failed • {e}"));
             }
+            if let Err(e) = tmdb::catch_up(&db) {
+                let _ = event(&db, &format!("New titles were not read from TMDB • {e}"));
+            }
             if swept.elapsed().as_secs() >= 3600 {
                 swept = std::time::Instant::now();
                 for name in ["CleanUpRecycleBin", "Housekeeping"] {

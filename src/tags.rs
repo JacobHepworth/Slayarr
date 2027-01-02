@@ -111,6 +111,10 @@ pub fn cleaned(label: &str) -> String {
         .collect::<Vec<_>>()
         .join("-")
 }
+/// Whether typed labels, separated by commas, can all be tags.
+pub fn check(text: &str) -> Result<()> {
+    text.split(',').filter(|s| !s.trim().is_empty()).try_for_each(|label| valid(label).map(|_| ()))
+}
 fn valid(label: &str) -> Result<String> {
     let label = label.trim().to_ascii_lowercase();
     ensure!(!label.is_empty(), "'Label' must not be empty.");

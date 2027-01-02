@@ -303,7 +303,7 @@ async function listTitles(gen,kind,{nothing}={}){
    popup(verb('Search'),el('p','Search for '+titlesCount(rows,kind)+'?'),el('p','This asks every indexer about each of them, and can only be stopped by restarting Slayarr.'),actions(button('Search',start,'primary'),button('Cancel',()=>$('modal').close())))
   });searchTool=$('tools').lastElementChild
  }
- tool('Import','Manual Import',()=>go('Manual Import'))
+ tool('Import','Manual Import',()=>manualImport())
  tool('Edit',selectMode?'Stop Selecting':'Edit '+({movie:'Movies',series:'Series'}[kind]||'Titles'),async()=>{selectMode=!selectMode;chosen.clear();const y=scrollY;await render();scrollTo(0,y)},selectMode?'on':'')
  let allTool
  if(selectMode){tool('Check','Select All',()=>{const on=!shown.every(picks.has);picks.all(shown,on);keepPictures(draw)});allTool=$('tools').lastElementChild}

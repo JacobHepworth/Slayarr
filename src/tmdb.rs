@@ -735,6 +735,49 @@ pub fn refresh(
     }
     done
 }
+/// The body of the command that runs `unread`.
+pub fn unread_only() -> Value {
+    json!({"unread":true})
+}
+/// Lets titles that came without details, as an import brings them, get these and their pictures right away.
+pub fn catch_up(db: &Connection) -> Result<()> {
+    if !catalog::option(db, "tmdb")?.is_empty()
+        && db.prepare_cached("SELECT 1 FROM refresh_queue WHERE due=0")?.exists([])?
+        && outbound::tmdb_idle()?
+    {
+        commands::insert(db, "RefreshMetadata", "low", Some(unread_only()))?;
+        commands::wake();
+    }
+    Ok(())
+}
+/// Reads the titles that were never read. It ends early when another command waits, or when TMDB should have a rest.
+/// The scheduler starts it again while there is something left.
+pub fn unread(db: &mut Connection, source: &impl Source) -> Result<String> {
+    let (mut n, mut failed) = (0, 0);
+    while running() && outbound::tmdb_idle()? {
+        let Some((kind, id)) = db
+            .query_row("SELECT kind,tmdb FROM refresh_queue WHERE due=0 ORDER BY kind,tmdb LIMIT 1", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .optional()?
+        else {
+            break;
+        };
+        match refresh(db, source, &kind, id, true) {
+            Ok(_) => n += 1,
+            // It was TMDB, not the title.
+            Err(_) if !outbound::tmdb_idle()? => break,
+            Err(e) => {
+                failed += 1;
+                db.execute("INSERT INTO events(note) VALUES(?)", [format!("Could not read TMDB {kind} {id}. {e}")])?;
+            }
+        }
+        // Whatever happened, no title is read twice here.
+        db.execute("UPDATE refresh_queue SET due=unixepoch()+3600 WHERE kind=? AND tmdb=? AND due=0", params![kind, id])?;
+        if db.prepare_cached("SELECT 1 FROM commands WHERE status='queued'")?.exists([])? {
+            break;
+        }
+    }
+    Ok(format!("Read {n} new titles from TMDB{}", if failed > 0 { format!(". {failed} failed") } else { String::new() }))
+}
 pub fn due(db: &mut Connection, source: &impl Source) -> Result<String> {
     let items=db.prepare("SELECT kind,tmdb FROM refresh_queue WHERE due<=unixepoch() ORDER BY due,kind,tmdb LIMIT 10")?.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let mut n = 0;

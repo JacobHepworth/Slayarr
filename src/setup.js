@@ -26,9 +26,9 @@ function filledIndexer(r,lacks){
  return out
 }
 async function setupPage(gen){
- const [o,d,sources,films,series,maps]=await Promise.all([api('options'),api('dashboard'),api('indexer-rows'),callApp('movie','GET','rootfolder'),callApp('series','GET','rootfolder'),api('mappings')]);if(gen!==seq)return
+ const [o,d,sources,films,series,maps]=await Promise.all([api('options'),api('dashboard'),api('indexer-rows'),api('managed-roots',{kind:'movie'}),api('managed-roots',{kind:'series'}),api('mappings')]);if(gen!==seq)return
  const lacks=new Map([...sources.map(r=>[r,indexerLacks(r,o.import_waiting)]),...o.clients.map(c=>[c,clientLacks(c,o.import_waiting)])]),ready=all=>all.length>0&&!all.some(x=>lacks.get(x).length)
- const own=[...films,...series].filter(r=>r.accessible),done={account:o.protected,tmdb:o.tmdb&&!o.tmdbPaused,folders:own.length>0,import:d.movies+d.series>0,indexers:ready(sources),clients:ready(o.clients)}
+ const own=[...films,...series].filter(r=>r.accessible&&r.made),done={account:o.protected,tmdb:o.tmdb&&!o.tmdbPaused,folders:own.length>0,import:d.movies+d.series>0,indexers:ready(sources),clients:ready(o.clients)}
  const at=Math.max(0,setupSteps.findIndex(([k])=>k===(q||setupSteps.find(([k])=>!done[k]&&!optionalStep(k))[0]))),[step,name]=setupSteps[at],to=n=>go('Setup',setupSteps[n][0])
  const list=el('ol','','setupsteps')
  list.append(...setupSteps.map(([k,text],n)=>{const b=button('',()=>to(n),done[k]?'done':'');b.append(done[k]?icon('Check'):el('span',String(n+1)),el('strong',text));if(optionalStep(k)&&!done[k])b.append(el('small','Optional'));if(n===at)b.ariaCurrent='step';b.ariaLabel=text+(done[k]?', done':optionalStep(k)?', optional':'');const li=el('li');li.append(b);return li}))
@@ -48,11 +48,14 @@ async function setupPage(gen){
     form([['tmdb',o.tmdb?'Another key or token':'API key or read access token','','password',true,{help:'It is stored here in plain text'}]],'Save and test',async v=>{const text=await saveKey(v.tmdb);to(at+1);await render();note(text)}),
     el('small','This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.')]
   },
-  folders:()=>[el('p','Your titles live in folders under media. Finished downloads are read where your download client saves them. Which folders of your computer these are is set under volumes in docker-compose.yml.'),
-   ...[['Movies',films,'media/Movies'],['Series',series,'media/Series']].flatMap(([text,all,usual])=>[el('h3',text),el('p','New ones go to '+(all.some(r=>r.path.endsWith('/'+usual))||!all.length?usual:all[0].path.replace(/^.*?\/(?=media(?:\/|$))/,''))+', unless you choose another folder when you add them.'),
-    rows(all.map(r=>raw(dashRow(r.path.replace(/^.*?\/(?=media(?:\/|$))/,''),r.accessible&&r.freeSpace!=null?size(r.freeSpace)+' free':'',r.accessible?badge('Found','good'):badge('Unavailable','bad')))),'No folder yet.')]),
-   el('h3','Downloads'),el('p','Mount the folder of your download client at the path the client itself uses, such as /downloads. Slayarr then finds everything without further settings.'),
-   actions(button('Add Root Folder',addRootFolder),button('Browse Media',()=>go('Files','media')))],
+  folders:()=>[el('p','Show Slayarr which folders hold your movies and which hold your series. You can choose several of each. They are inside media, the folder of your computer that is named under volumes in docker-compose.yml.'),
+   ...[['Movies',films,'media/Movies'],['Series',series,'media/Series']].flatMap(([text,all,usual])=>{
+    const short=r=>r.path.replace(/^.*?\/(?=media(?:\/|$))/,''),there=realFolders(all),target=there.find(r=>short(r)===usual)
+    return [el('h3',text),
+     rows(there.map(r=>raw(dashRow(short(r),r.accessible&&r.freeSpace!=null?size(r.freeSpace)+' free':'',r.accessible?target===r&&there.length>1?badge('New titles go here'):'':badge('Unavailable','bad')))),'No folder chosen yet.'),
+     actions(addFolderButton(text==='Movies'?'movie':'series',there.length?'':'primary'))]}),
+   el('h3','Downloads'),el('p','Nothing to choose here. Finished downloads are read where your download client saves them. For that, give Slayarr the same folder under the same path as the client, such as /downloads.'),
+   ''],
   import:()=>[el('p',done.import?'Slayarr has '+d.movies+(d.movies===1?' movie':' movies')+' and '+d.series+' series.':'This step is optional. Bring the library you have, or start empty and add titles later. Your files stay where they are.'),
    el('h3','From Radarr or Sonarr'),el('p','Takes over titles, files, profiles, tags, settings and history, from the running program or a backup. Indexers and download clients come along, so do this before the next steps.'),actions(button('Import from Radarr or Sonarr',importBackup,done.import?'':'primary')),
    el('h3','From folders'),el('p','Matches the folders you have with TMDB. This needs a TMDB key.'),actions(button('Import Movies',()=>go('Library Import','','movie')),button('Import Series',()=>go('Library Import','','series')))],

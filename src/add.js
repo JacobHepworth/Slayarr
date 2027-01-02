@@ -68,23 +68,19 @@ async function tagNumbers(kind,text){
 }
 // The folders that new titles can go to, and a way to register another.
 async function rootChoices(kind){
- const roots=(await api('managed-roots',{kind})).filter(r=>r.accessible)
+ const roots=(await api('managed-roots',{kind})).filter(r=>r.accessible),real=realFolders(roots)
  // The way the page writes a folder that an API gives as a whole path.
  // The whole media folder once stood for the usual one.
  const local=path=>path.replace(/\/$/,'').replace(/^.*?\/(?=media(?:\/|$))/,''),short=path=>local(path)==='media'&&roots.length?local(roots[0].path):local(path)
- return Object.assign(roots.map(r=>[short(r.path),short(r.path)+(r.freeSpace?' • '+size(r.freeSpace)+' free':'')]),{short})
+ return Object.assign((real.length?real:roots).map(r=>[short(r.path),short(r.path)+(r.freeSpace?' • '+size(r.freeSpace)+' free':'')]),{short})
 }
 function newRoot(field,kind){
  let last=field.value
- field.add(new Option('Add a new path…','+'))
+ field.add(new Option('Choose another folder…','+'))
  field.addEventListener('change',e=>{
   if(field.value!=='+'){last=field.value;return}
   e.stopPropagation();field.value=last
-  const path=prompt('Existing folder under media','media/')?.trim().replace(/\/+$/,'')
-  if(path)run(async()=>{
-   await api('register-root',{kind,path})
-   field.add(new Option(path,path),field.options[field.options.length-1]);field.value=path;field.dispatchEvent(new Event('change',{bubbles:true}))
-  })
+  run(()=>addFolder(kind,path=>{field.add(new Option(path,path),field.options[field.options.length-1]);field.value=path;field.dispatchEvent(new Event('change',{bubbles:true}))}))
  })
 }
 
@@ -151,7 +147,7 @@ let addTimer,addReader
 async function addPage(gen){
  const movie=page==='Add Movie',kind=movie?'movie':'series',names=movie?'movie':'series'
  clearTimeout(addTimer);addReader?.clear()
- tool('Add','Add Manually',movie?()=>manual():season);tool('Import','Manual Import',()=>go('Manual Import'));tool('Settings','Metadata Settings',()=>go('Metadata Source'))
+ tool('Add','Add Manually',movie?()=>manual():season);tool('Import','Manual Import',()=>manualImport());tool('Settings','Metadata Settings',()=>go('Metadata Source'))
  const box=el('input'),count=el('small'),clear=button('Clear',()=>{box.value='';box.focus();return type()}),f=el('form','','bar addbar')
  box.type='search';box.placeholder=movie?'Name of a movie, tmdb:1234 or imdb:tt1234567':'Name of a series, tvdb:1234 or tmdb:1234';box.ariaLabel=movie?'Search for a movie':'Search for a series';box.autocomplete='off';box.value=q
  f.append(box,clear);$('panel').append(block('homeheading',el('h1',movie?'Add New Movie':'Add New Series')),f,count)

@@ -34,11 +34,34 @@ struct Server<'a> {
     address: &'a str,
     key: &'a str,
 }
+/// Why curl got no answer, by its exit code, and what the person can do.
+fn unreachable(address: &str, code: i32) -> String {
+    let (scheme, rest) = address.split_once("://").unwrap_or(("http", address));
+    let at = rest.split('/').next().unwrap_or_default().rsplit('@').next().unwrap_or_default();
+    let name = at.rsplit_once(':').map_or(at, |(name, _)| name);
+    if outbound::proxied(address) {
+        return format!("{at} can't be reached through the proxy. Add it to the ignored addresses of the proxy under Settings, General");
+    }
+    match code {
+        6 => format!("The name {name} is not known here. Use the IP address of that computer"),
+        7 if name == "localhost" || name.starts_with("127.") => {
+            format!("Nothing answers at {at}. Slayarr runs in a container, where this address is Slayarr itself. Use the IP address of the computer, such as 192.168.1.10")
+        }
+        7 => format!("Nothing answers at {at}. Is the program running, and is the port right?"),
+        28 => format!("{at} took too long to answer. A firewall may be in the way, or the address may be wrong"),
+        60 => format!("The certificate of {at} is not trusted. Use http://, or change Certificate Validation under Settings, General"),
+        _ if scheme.eq_ignore_ascii_case("https") => format!("There is no secure connection to {at}. Try http:// instead"),
+        _ => format!("{at} broke off the connection. If it only takes secure ones, use https:// and that port"),
+    }
+}
 /// The answer, or nothing when there is no such route.
 fn ask(address: &str, key: &str, path: &str) -> Result<Option<Value>> {
     let request = Request::get(format!("{address}/api/{path}")).header("Accept", "application/json").header("X-Api-Key", key);
     // A library can be large, and the person typed this key just now.
-    let reply = request.personal().seconds(300).most(512 << 20).send()?;
+    let reply = request.personal().seconds(300).most(512 << 20).send().map_err(|e| match outbound::silence(&e) {
+        Some(code) => anyhow::anyhow!(unreachable(address, code)),
+        None => e,
+    })?;
     headway::advance(headway::REQUEST);
     match reply.status {
         404 => Ok(None),
@@ -66,10 +89,11 @@ pub fn fetch(address: &str, key: &str, whole: bool) -> Result<(&'static App, Tab
     };
     let status = status.context("There is no Radarr or Sonarr at this address. Is its URL base missing?")?;
     let app = [&RADARR, &SONARR].into_iter().find(|a| status["appName"] == a.name).context("This is not Radarr or Sonarr. Check the address")?;
-    ensure!(status["migrationVersion"].as_i64().is_some_and(|n| n >= app.oldest), "This is an old {0}. Update {0} and try again", app.name);
+    ensure!(status["migrationVersion"].as_i64().is_some_and(|n| n >= app.served), "This {0} is too old to be read. Update {0} and try again", app.name);
     headway::step(format!("Reading titles from {}", app.name));
     let server = Server { app, address, key };
     let mut out = Tables::new();
+    out.insert("VersionInfo", vec![json!({"version":status["migrationVersion"]})]);
     out.insert("RootFolders", server.list("rootfolder")?);
     if app.tv {
         out.insert("Series", server.list("series")?);

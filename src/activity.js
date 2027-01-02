@@ -314,7 +314,7 @@ function wantedPage(gen){
   fields:kind=>['monitored',...missing&&kind!=='movie'?['specials']:[],'titles','profiles',...kind!=='movie'?['seriesType']:[],'tags',...missing?[]:['quality']],
   tools:[['Search',list=>list.chosen().length?'Search Selected':'Search All',list=>list.chosen().length?search(list,list.chosen()):searchAll(list),'rows'],
    ['Monitor',list=>shown(list)?'Unmonitor Selected':'Monitor Selected',list=>list.act(shown(list)?'wanted-unmonitor':'wanted-monitor')],
-   ...missing?[['Import','Manual Import',()=>go('Manual Import'),'always']]:[]],
+   ...missing?[['Import','Manual Import',()=>manualImport(),'always']]:[]],
   nothing:missing?['No missing items','Monitored titles without a file appear here.']:['No cutoff unmet items','Monitored titles whose file can still be upgraded appear here.']
  })
 }

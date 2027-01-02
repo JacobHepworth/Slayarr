@@ -268,6 +268,7 @@ fn execute(db: &mut Connection, id: i64, name: &str) -> Result<(String, bool)> {
         "MissingSearch" => automation::wanted(db, false)?,
         "RefreshMonitoredDownloads" => automation::monitor(db)?,
         "CheckForFinishedDownload" | "ProcessMonitoredDownloads" => automation::completed(db)?,
+        "RefreshMetadata" if body == tmdb::unread_only() => tmdb::unread(db, &tmdb::Tmdb::new(db)?)?,
         "RefreshMetadata" => tmdb::due(db, &tmdb::Tmdb::new(db)?)?,
         "ImportListSync" => lists::sync(db, &tmdb::Tmdb::new(db)?, body["definitionId"].as_i64(), Duration::from_secs(3600))?,
         "UpdateSceneMapping" => scene::due(db, &scene::Xem::new())?.unwrap_or_else(|| "Nothing to update".into()),
@@ -432,6 +433,10 @@ pub fn start() -> Result<std::thread::JoinHandle<()>> {
                     );
                     let _ = system::ran(&db, &name, start);
                     let _ = trim(&db);
+                    // It makes way for other commands, and goes on after them.
+                    if name == "RefreshMetadata" && status == "completed" {
+                        let _ = tmdb::catch_up(&db);
+                    }
                 }
                 Ok(None) => {
                     if let Ok(flag) = SIGNAL.0.lock()

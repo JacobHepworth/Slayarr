@@ -3,7 +3,7 @@
 let pageVersion='',signsIn=false
 const menuAction=(glyph,name,fn)=>{const b=button(name,fn,'act',glyph);b.role='menuitem';return b}
 function headerActions(){
- return [menuAction('Search','Test Parsing',parseWindow),menuAction('Add','Manual Import',()=>go('Manual Import')),el('hr'),menuAction('Info','Keyboard Shortcuts',shortcutsWindow),el('hr'),menuAction('Refresh','Restart',restartSlayarr),
+ return [menuAction('Search','Test Parsing',parseWindow),menuAction('Add','Manual Import',()=>manualImport()),el('hr'),menuAction('Info','Keyboard Shortcuts',shortcutsWindow),el('hr'),menuAction('Refresh','Restart',restartSlayarr),
   ...signsIn?[el('hr'),menuAction('Back','Log Out',()=>{if(mayLeave())location.replace(BASE+'/logout')})]:[]]
 }
 function shortcutsWindow(){

@@ -30,7 +30,6 @@ function liveLines(label,lines){
  label.append(...[lines||[]].flat().filter(Boolean).map(x=>{const [text,warn]=Array.isArray(x)?x:[x];return raw(el('small',text,'live'+(warn?' warn':'')))}))
 }
 
-const addRootFolder=()=>popup('Add Root Folder',form([['kind','For','movie',[['movie','Movies'],['series','Series']]],['path','Existing folder under media','media/','folder',true]],'Add',v=>change('register-root',{...v,path:v.path.trim().replace(/\/+$/,'')})))
 // Names of files and folders
 const colonChoices=['Delete','Replace with Dash','Replace with Space Dash','Replace with Space Dash Space','Smart Replace']
 const mediaTokens=[['{MediaInfo Simple}','x264 DTS'],['{MediaInfo Full}','x264 DTS [DE]',1],['{MediaInfo AudioCodec}','DTS'],['{MediaInfo AudioChannels}','5.1'],['{MediaInfo AudioLanguages}','[DE]',1,2],['{MediaInfo AudioLanguagesAll}','[EN]',1],['{MediaInfo SubtitleLanguages}','[EN+DE]',1],['{MediaInfo VideoCodec}','x264'],['{MediaInfo VideoBitDepth}','10'],['{MediaInfo VideoDynamicRange}','HDR'],['{MediaInfo VideoDynamicRangeType}','HLG']]
@@ -98,7 +97,7 @@ function namingGroup(kind,title,caption,own,before,formats,after=[]){
 }
 
 async function mediaManagement(gen){
- const [films,series,p,o,roots]=await Promise.all([callApp('movie','GET','config/naming'),callApp('series','GET','config/naming'),api('preferences'),api('options'),Promise.all(['movie','series'].map(kind=>callApp(kind,'GET','rootfolder')))]);if(gen!==seq)return
+ const [films,series,p,o,roots]=await Promise.all([callApp('movie','GET','config/naming'),callApp('series','GET','config/naming'),api('preferences'),api('options'),Promise.all(['movie','series'].map(kind=>api('managed-roots',{kind,full:1})))]);if(gen!==seq)return
  const {media,movies}=p,sources={mediamanagement:media,movies},one='Example'
  settingsTools();$('panel').append(el('h1','Media Management'))
  namingGroup('movie','Movie Naming','How files and folders of movies are named. Files that are already there keep their names until you rename them.',films,
@@ -135,15 +134,17 @@ async function mediaManagement(gen){
  settingGroup('Permissions',sources,[m('setPermissionsLinux','Set Permissions'),m('chmodFolder','chmod Folder'),m('chownGroup','chown Group')],{caption:'Rights of imported files and folders.',late:true})
  const place=path=>path.replace(/^.*?\/(?=media(?:\/|$))/,'')
  $('results').append(el('h2','Root Folders'),el('p','The folders that hold your titles. Removing one from this list leaves its files and titles as they are.'))
- roots.forEach((list,n)=>{
-  const kind=n?'series':'movie'
+ roots.forEach((all,n)=>{
+  const kind=n?'series':'movie',list=realFolders(all)
   $('results').append(el('h3',n?'Series':'Movies'))
-  table(['Path','Free Space','Unmapped Folders','Actions'],list,r=>{
+  if(!list.length)$('results').append(el('p','No folder chosen yet.'))
+  else table(['Path','Free Space','Unmapped Folders','Actions'],list,r=>{
    const count=r.unmappedFolders?.length||0,path=place(r.path)
    return [block('labels',r.accessible?raw(link(path,()=>go('Library Import',path,kind))):raw(el('span',path)),r.accessible?r.isEmpty?badge('Empty','warn'):'':badge('Unavailable','bad')),r.accessible&&r.freeSpace!=null?size(r.freeSpace):'—',
     count?button(count+(count===1?' folder':' folders')+' to import',()=>popup('Unmapped Folders',raw(el('p',path)),...r.unmappedFolders.map(x=>raw(block('dashrow',link(x.name,()=>{$('modal').close();go('Files',place(x.path))})))),actions(button('Import',()=>{$('modal').close();go('Library Import',path,kind)},'primary')))):r.accessible?'Nothing to import':'—',
     r.id===1&&list.length===1?badge('Default'):button('Remove',()=>leave('root folder',path,'unregister-root',{kind,id:r.id},'Its files and titles stay as they are.'))]
   })
+  $('results').append(actions(addFolderButton(kind,list.length?'':'primary')))
  })
- $('results').append(actions(button('Add Root Folder',addRootFolder,'primary'),button('Library Import',()=>go('Library Import')),button('Browse Media',()=>go('Files','media'))))
+ $('results').append(actions(button('Library Import',()=>go('Library Import')),button('Browse Media',()=>go('Files','media'))))
 }
