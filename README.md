@@ -8,7 +8,7 @@ Slayarr brings the jobs of Radarr, Sonarr and a request page together in one app
 
 It starts empty. You choose the sources, the download clients, the notifications and the media server it works with, and you can add more as your home lab grows.
 
-> **Version 0.1.2 is an alpha.** Things can break or change between versions. Make backups, and expect rough edges. What has been tested, and how, is in [Radarr and Sonarr parity](docs/radarr-sonarr.md#how-it-was-tested).
+> **Version 0.1.3 is an alpha.** Things can break or change between versions. Make backups, and expect rough edges. What has been tested, and how, is in [Radarr and Sonarr parity](docs/radarr-sonarr.md#how-it-was-tested).
 
 ## What it does
 
@@ -118,7 +118,7 @@ This downloads the published image. To compile it yourself instead, which takes 
 2. Slayarr asks for a code that only its log has: `docker compose logs slayarr`. This keeps others on your network from creating the first account.
 3. Choose a name and password.
 
-After that, newer versions than 0.1.2 open **Setup**, which leads you through the steps below: TMDB key, folders, import, indexers and download clients. The import and indexers are optional, and you can skip any other step for now. Until you finish, the dashboard links back to it. Later it is under **System → Setup**.
+After that, Slayarr opens **Setup**, which leads you through the steps below: TMDB key, folders, import, indexers and download clients. The import and indexers are optional, and you can skip any other step for now. Until you finish, the dashboard links back to it. Later it is under **System → Setup**.
 
 To reach Slayarr from outside your home, read [Networking](docs/networking.md) first.
 
@@ -145,14 +145,14 @@ Slayarr takes over titles, files, quality profiles, custom formats, tags, rules,
 | --- | --- | --- |
 | What you need | Its address and API key | The `.zip` file from **System → Backup** there |
 | Passwords and keys of indexers and download clients | Not included, because Radarr and Sonarr don't give them away | Included |
-| Since | 0.1.2 | 0.1.1 |
+| Since | 0.1.3 | 0.1.1 |
 
 1. Make sure Slayarr sees the same media files, as in [step 1](#1-install).
 2. In Slayarr, open **System → Backup → Import from Radarr or Sonarr**.
 3. **From the running program:** enter its address, such as `http://192.168.1.10:7878` for Radarr or `http://192.168.1.10:8989` for Sonarr, with the URL base if it has one. Don't use `localhost`, which means Slayarr's own container. The API key is under **Settings → General** in Radarr and Sonarr. Slayarr only reads there, and doesn't save the key.
 
    **From a backup:** choose the file.
-4. Choose the Slayarr folder that belongs to each root folder, such as `media/Movies` for `/movies`, and choose **Import**. A large series library takes some minutes, because Slayarr asks for the episodes of each series in turn. Newer versions than 0.1.2 show a progress bar with the time left. You can close that window, and the import goes on.
+4. Choose the Slayarr folder that belongs to each root folder, such as `media/Movies` for `/movies`, and choose **Import**. A large series library takes some minutes, because Slayarr asks for the episodes of each series in turn. A progress bar shows how far it is, with the time left. You can close that window, and the import goes on.
 5. Read the list at the end. It names everything that needs your attention, such as files that weren't found, or a series without a TMDB ID.
 6. After an import from the running program, enter the missing passwords and keys under **Settings → Download Clients** and **Settings → Indexers**, and switch those entries on. They stay off until then. In **Setup**, the next steps show what was imported, mark what needs a password or key, and have the rest filled in.
 7. Do the same for the other program.
@@ -218,7 +218,7 @@ From here on, Slayarr works by itself: it reads the indexers every 30 minutes, s
 
 ## How it compares
 
-| Program | In 0.1.2 | More |
+| Program | In 0.1.3 | More |
 | --- | --- | --- |
 | Radarr, Sonarr | Most of what they do, in one application | [Parity and testing](docs/radarr-sonarr.md) |
 | Prowlarr | Parity isn't the goal. Indexers are managed in Slayarr itself, and its Cardigann engine runs the definition files of Prowlarr's indexers once you import them | [Prowlarr and the Cardigann engine](docs/prowlarr.md) |
