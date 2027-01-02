@@ -402,7 +402,8 @@ pub fn staged_copy(src: &Connection, key: &str) -> Result<Connection> {
     let version: i64 = src.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     ensure!(
         (4..=upgrade::VERSION).contains(&version),
-        "Web restore requires schema 4 to 8"
+        "Web restore requires schema 4 to {}",
+        upgrade::VERSION
     );
     let mut candidate = Connection::open_in_memory()?;
     candidate.execute_batch("PRAGMA temp_store=MEMORY;")?;
@@ -412,6 +413,9 @@ pub fn staged_copy(src: &Connection, key: &str) -> Result<Connection> {
         upgrade::install_7(&candidate, version)?;
     } else {
         upgrade::install(&candidate)?;
+        if version == 8 {
+            upgrade::with_one_server(&candidate)?;
+        }
         if !src.prepare("SELECT 1 FROM pragma_table_info('media') WHERE name='naming_convention'")?.exists([])? {
             upgrade::without_naming(&candidate)?;
         }
@@ -555,7 +559,7 @@ fn replace(db: &mut Connection, src: &Connection, page: bool) -> Result<()> {
     // An account may have another number in the backup.
     copy(db, &src, "SELECT p.name,l.server,l.subject,l.admin,l.present FROM account_links l JOIN people p ON p.id=l.person", "INSERT INTO account_links(person,server,subject,admin,present) SELECT id,?2,?3,?4,?5 FROM people WHERE name=?1")?;
     copy(db, &src, "SELECT p.name,r.admin FROM account_roles r JOIN people p ON p.id=r.person", "INSERT INTO account_roles(person,admin) SELECT id,?2 FROM people WHERE name=?1")?;
-    copy(db, &src, "SELECT id,kind,server,name,address,key,owner,newcomers,inherit FROM media_server", "INSERT INTO media_server(id,kind,server,name,address,key,owner,newcomers,inherit) VALUES(?,?,?,?,?,?,?,?,?)")?;
+    copy(db, &src, "SELECT kind,server,name,address,key,owner,newcomers,inherit FROM media_server", "INSERT INTO media_server(kind,server,name,address,key,owner,newcomers,inherit) VALUES(?,?,?,?,?,?,?,?)")?;
     requests::carry(db, &src)?;
     src.execute("DELETE FROM snapshot_catalog", [])?;
     {

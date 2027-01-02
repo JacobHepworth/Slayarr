@@ -24,11 +24,11 @@ function unlock(v){
  if(v.first&&(!v.account||plexAnswer()==='signed'))firstAccount(v)
  else{
   const other=[]
-  if(v.server?.kind==='plex')other.push(away('Sign in with Plex','/login/plex?rememberMe=true'))
+  if(v.servers?.includes('plex'))other.push(away('Sign in with Plex','/login/plex?rememberMe=true'))
   if(v.sso)other.push(away('Sign in with '+v.sso,'/login/sso?rememberMe=true'))
   if(v.first)other.push(button('Create the administrator’s account',()=>firstAccount(v)))
   else other.push(button('Forgot password',forgotPassword))
-  const hint=v.server&&v.server.kind!=='plex'?[el('p','Your '+serverNames[v.server.kind]+' account works here too.')]:[]
+  const hint=v.servers?.includes('jellyfin')?[el('p','Your Jellyfin account works here too.')]:[]
   if(signInNews)hint.unshift(el('p',signInNews,'warning'))
   popup('Sign in to Slayarr',...hint,form([['username','Username','','text',true],['password','Password','','password',true],remember],'Sign in',async d=>{await api('login',d);await entered()}),actions(...other))
  }
@@ -67,14 +67,17 @@ async function firstAccount(v,kind=plexAnswer()==='signed'?'plex':'',kept={forms
 }
 const needsAccount=()=>empty('No accounts yet','Create the administrator’s account first. From then on, everyone signs in.',button('Create account',()=>firstAccount({first:{}}),'primary'))
 
+// The server whose people the page shows, while there are two.
+let shownServer=''
+const connect=(kind,d)=>{shownServer=kind;return change('connect-media-server',{...d,kind})}
 function connectServer(kind){
- popup('Connect '+serverNames[kind],form(serverFields(kind),'Connect',d=>change('connect-media-server',{...d,kind})))
+ popup('Connect '+serverNames[kind],form(serverFields(kind),'Connect',d=>connect(kind,d)))
 }
 async function connectPlex(){
  const own=await ownServers()
- popup('Connect Plex',el('p','Signed in with Plex as '+own.name+'.'),form(own.fields,'Connect',d=>change('connect-media-server',{...d,kind:'plex'})))
+ popup('Connect Plex',el('p','Signed in with Plex as '+own.name+'.'),form(own.fields,'Connect',d=>connect('plex',d)))
 }
-const chooseServer=()=>popup('Connect a Media Server',actions(button('Jellyfin',()=>connectServer('jellyfin')),elsewhere('Plex','/login/plex?for=connect')),el('p','One media server can be connected at a time. After a change, link the accounts with the people on the new one.'))
+const chooseServer=()=>popup('Connect a Media Server',actions(button('Jellyfin',()=>connectServer('jellyfin')),elsewhere('Plex','/login/plex?for=connect')),el('p','Both can be connected at the same time. Another server of the same kind replaces the one before, and its people have to be linked again.'))
 // Slayarr gives the plugin on the server its address and key. This says how that went, with a way to repeat it.
 async function requestsTab(){
  const own=location.origin+BASE
@@ -87,21 +90,23 @@ async function requestsTab(){
  return [el('h3','Requests Tab'),el('p',tab.text,tab.state==='failed'?'warning':''),...['failed','other'].includes(tab.state)?[actions(button('Set Up Requests Tab',again))]:[]]
 }
 async function mediaServerPage(gen){
- const {server,ready}=await api('media-server');if(gen!==seq)return
- $('panel').append(el('h2','Media Server'),el('p','People can sign in with their account from Jellyfin or Plex. Administrators there administer Slayarr, and everyone else reaches the request page.'))
+ const {servers,ready}=await api('media-server');if(gen!==seq)return
+ const server=servers.find(s=>s.kind===shownServer)??servers[0],kind=server?.kind
+ $('panel').append(el('h2','Media Server'),el('p','People can sign in with their account from Jellyfin, Plex or both. Administrators there administer Slayarr, and everyone else reaches the request page.'))
  if(!ready)return needsAccount()
  if(plexAnswer()==='signed'){history.replaceState(null,'',BASE+'/#Media%20Server');run(connectPlex)}
  if(plexAnswer()==='failed'){history.replaceState(null,'',BASE+'/#Media%20Server');note('Unable to sign in with Plex. The reason is under System → Events.',true)}
  if(!server)return empty('No media server','Accounts of Slayarr’s own work without one.',button('Connect a Media Server',chooseServer,'primary'))
  tool('Refresh','Compare Now',render);tool('Link','Connect Another',chooseServer)
- tool('Delete','Disconnect',()=>{if(confirm('Disconnect '+server.name+'? People who have no password at Slayarr can no longer sign in. Their accounts and requests stay.'))return change('disconnect-media-server')})
+ tool('Delete','Disconnect',()=>{if(confirm('Disconnect '+server.name+'? People who have neither a password at Slayarr nor a link with another server can no longer sign in. Their accounts and requests stay.'))return change('disconnect-media-server',{kind})})
+ if(servers.length>1)$('panel').append(actions(...servers.map(s=>{const b=button(serverNames[s.kind],()=>{shownServer=s.kind;return render()},s===server?'primary':'');b.ariaPressed=s===server;return b})))
  $('panel').append(el('p',[serverNames[server.kind],server.name,server.address].filter(Boolean).join(' · ')),form([
   ['newcomers','Let everyone on this server sign in',Number(server.newcomers),addYes,false,{help:'Otherwise only people you add below'}],
   ['inherit','Its administrators administer Slayarr',Number(server.inherit),addYes,false,{help:'You can still decide otherwise for each user'}]
- ],'Save',d=>change('save-media-server',d)))
- const {members,accounts}=await api('media-server-people');if(gen!==seq)return
+ ],'Save',d=>change('save-media-server',{...d,kind})))
+ const {members,accounts}=await api('media-server-people',{kind});if(gen!==seq)return
  const free=accounts.filter(a=>!a.linked),picks=new Map()
- $('panel').append(el('h3','People'),el('p','Linking an account keeps its requests and permissions. From then on its owner signs in with '+serverNames[server.kind]+', and only administrators keep their password at Slayarr as well.'))
+ $('panel').append(el('h3','People'),el('p','Linking an account keeps its requests and permissions. From then on its owner signs in with '+serverNames[server.kind]+', and only administrators keep their password at Slayarr as well. A link with another server stays.'))
  table(['Name','On the server','Account in Slayarr'],members,m=>{
   const own=accounts.find(a=>a.id===m.account)
   const pick=select([...own?[['','Linked with '+own.name],['none','Remove the link']]:[['','None'],['new','Add an account']],...free.map(a=>[a.id,'Link with '+a.name])],m.suggested??'')
@@ -111,7 +116,7 @@ async function mediaServerPage(gen){
  $('results').append(actions(button('Add Everyone',()=>{for(const m of members)if(m.present&&m.account===null&&!picks.get(m.subject).value)picks.get(m.subject).value='new'}),button('Save Accounts',()=>{
   const choices=Object.fromEntries([...picks].filter(([,x])=>x.value).map(([k,x])=>[k,x.value]))
   if(!Object.keys(choices).length)throw Error('Choose an account for somebody first')
-  return change('link-accounts',{choices:JSON.stringify(choices)})
+  return change('link-accounts',{kind,choices:JSON.stringify(choices)})
  },'primary')))
  if(server.kind==='plex')return
  const tab=await requestsTab();if(gen!==seq)return

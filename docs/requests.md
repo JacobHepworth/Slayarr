@@ -18,7 +18,7 @@ People in your household can ask for films and series without reaching anything 
 | Approve, decline and reply | Yes. Trusted people can skip the wait |
 | Limits for each person | Movies and seasons in a number of days, and lookups at TMDB in an hour |
 | Report a broken file, or ask for better quality | Yes. A replacement can be started from the request |
-| Accounts | Slayarr's own, or from Jellyfin, Ferrofin or Plex |
+| Accounts | Slayarr's own, or from Jellyfin, Ferrofin or Plex. One account can be linked with both servers |
 | Follow a download | Progress, time left and release days |
 | Notifications | The administrator hears through the services under Connect. People see news on the page |
 | Several Radarr or Sonarr servers | No. Requests go to this Slayarr |
@@ -35,6 +35,14 @@ Requests are tested as a whole with stand-ins for TMDB, indexers and media serve
 Under **Requests → Request Settings** you choose the usual profiles and folders, the limits, and whether titles that aren't out yet are downloaded at their release or wait for you.
 
 People see the library and the state of their requests. They don't see paths, settings or other people's requests.
+
+### From Plex to Jellyfin, or both
+
+Jellyfin and Plex can be connected at the same time. To move people from one to the other:
+
+1. Connect the second server under **Requests → Media Server → Connect Another**. The first one stays.
+2. Open **Requests → Users**, choose **Edit** beside a person, and choose who they are on each server. Both ways of signing in then lead to the same account, with its requests and permissions.
+3. When they no longer need the old one, set it to **None**. Somebody without any link needs a password at Slayarr.
 
 ## The plugin for Jellyfin and Ferrofin
 

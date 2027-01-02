@@ -1272,7 +1272,7 @@ fn handle_at(mut req: server::Request, db: &mut Connection, host: &str) -> Resul
             return Ok(());
         }
         let mut data = vec![];
-        let browser = (url == "/save-person").then(|| cookies.to_owned());
+        let browser = (url == "/save-person" || url == "/link-accounts").then(|| cookies.to_owned());
         let incoming = url.strip_prefix("/import-backup").map(|q| q.trim_start_matches('?').to_owned());
         let restoring = url == "/restore-file";
         let limit = if incoming.is_some() || restoring {

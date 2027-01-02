@@ -1357,8 +1357,10 @@ fn save_person(db: &Connection, f: &Fields) -> Result<Value> {
     ensure!(account::guarded(db)?, "Create the administrator's account first");
     let link = f.get("jellyfin").map(|s| s.trim()).map(|s| if s.is_empty() { Ok(None) } else { guid(s).map(Some) }).transpose()?;
     let id = Some(get("id")).filter(|s| !s.is_empty()).map(str::parse::<i64>).transpose()?;
+    let choices = household::choices(db, id, f)?;
     // Whoever comes from a media server needs no password.
-    ensure!(!password.is_empty() || id.is_some() || matches!(link, Some(Some(_))), "Enter a password");
+    let linked = ["link_jellyfin", "link_plex"].iter().any(|k| !get(k).trim().is_empty());
+    ensure!(!password.is_empty() || id.is_some() || linked || matches!(link, Some(Some(_))), "Enter a password");
     let seal = if password.is_empty() { None } else { Some(account::seal(password)?) };
     let tx = writing(db)?;
     let id = match id {
@@ -1376,7 +1378,11 @@ fn save_person(db: &Connection, f: &Fields) -> Result<Value> {
         }
         None => account::create(&tx, name, seal.as_ref(), on("auto"), on("enabled"))?,
     };
+    let first = household::relink(&tx, id, &choices, f.get(BROWSER).map(String::as_str))?;
     permit(&tx, id, get("role"))?;
+    if first && seal.is_none() {
+        household::hand_over(&tx, id)?;
+    }
     account::settle(&tx)?;
     settle(&tx)?;
     tx.execute("INSERT OR IGNORE INTO person_details(person) VALUES(?)", [id])?;
@@ -1390,7 +1396,7 @@ fn save_person(db: &Connection, f: &Fields) -> Result<Value> {
     }
     if let Some(link) = link {
         let other: Option<String> =
-            tx.query_row("SELECT p.name FROM people p LEFT JOIN person_details d ON d.person=p.id LEFT JOIN account_links l ON l.person=p.id WHERE (d.jellyfin=?1 OR lower(replace(l.subject,'-',''))=?1) AND p.id<>?2", params![link, id], |r| r.get(0)).optional()?;
+            tx.query_row("SELECT p.name FROM people p LEFT JOIN person_details d ON d.person=p.id LEFT JOIN account_links l ON l.person=p.id WHERE (d.jellyfin=?1 OR lower(replace(l.subject,'-',''))=?1) AND p.id<>?2 LIMIT 1", params![link, id], |r| r.get(0)).optional()?;
         ensure!(other.is_none(), "This Jellyfin user belongs to {}", other.unwrap_or_default());
         tx.execute("UPDATE person_details SET jellyfin=? WHERE person=?", params![link, id])?;
     }
@@ -1436,7 +1442,7 @@ pub fn manage(db: &mut Connection, path: &str, f: &Fields) -> Result<Value> {
             db,
             &format!(
                 "SELECT json_object('id',p.id,'name',name,'auto',json(iif(auto,'true','false')),'enabled',json(iif(enabled,'true','false')),'admin',json(iif(admin,'true','false')),'able',json(iif(able,'true','false')),
-                 'password',json(iif(own,'true','false')),'linked',json(iif(here,'true','false')),'role',CASE role WHEN 1 THEN 'admin' WHEN 0 THEN 'user' ELSE iif(here,'server','user') END,'requests',(SELECT count(*) FROM requests WHERE person=p.id),'tags',{},'jellyfin',coalesce(d.jellyfin,''),'movies',l.movies,'seasons',l.seasons,'lookups',l.lookups) FROM accounts p LEFT JOIN person_details d ON d.person=p.id LEFT JOIN person_limits l ON l.person=p.id ORDER BY name",
+                 'password',json(iif(own,'true','false')),'linked',json(iif(here,'true','false')),'links',(SELECT json_group_array(json_object('kind',kind,'subject',subject)) FROM (SELECT s.kind,a.subject FROM account_links a JOIN media_server s ON s.server=a.server WHERE a.person=p.id ORDER BY s.kind)),'role',CASE role WHEN 1 THEN 'admin' WHEN 0 THEN 'user' ELSE iif(here,'server','user') END,'requests',(SELECT count(*) FROM requests WHERE person=p.id),'tags',{},'jellyfin',coalesce(d.jellyfin,''),'movies',l.movies,'seasons',l.seasons,'lookups',l.lookups) FROM accounts p LEFT JOIN person_details d ON d.person=p.id LEFT JOIN person_limits l ON l.person=p.id ORDER BY name",
                 tags::labels("d.tags")
             ),
         ),

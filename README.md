@@ -8,7 +8,7 @@ Slayarr brings the jobs of Radarr, Sonarr and a request page together in one app
 
 It starts empty. You choose the sources, the download clients, the notifications and the media server it works with, and you can add more as your home lab grows.
 
-> **Version 0.1.7 is an alpha.** Things can break or change between versions. Make backups, and expect rough edges. What has been tested, and how, is in [Radarr and Sonarr parity](docs/radarr-sonarr.md#how-it-was-tested).
+> **Version 0.1.8 is an alpha.** Things can break or change between versions. Make backups, and expect rough edges. What has been tested, and how, is in [Radarr and Sonarr parity](docs/radarr-sonarr.md#how-it-was-tested).
 
 ## What it does
 
@@ -40,7 +40,7 @@ It starts empty. You choose the sources, the download clients, the notifications
 
 | Area | In Slayarr |
 | --- | --- |
-| Requests | A page where the people in your household ask for titles, with accounts of its own or from Jellyfin or Plex |
+| Requests | A page where the people in your household ask for titles, with accounts of its own or from Jellyfin, Plex or both |
 
 | The request page, for everybody else | Requests, for the administrator |
 | --- | --- |
@@ -199,7 +199,7 @@ Open **Settings → Indexers → Add Indexer**. Each indexer serves films and se
 ### 7. Connect the rest
 
 - **Media server and notifications:** **Settings → Connect**.
-- **Requests from your household:** add people under **Requests → Users**, or connect Jellyfin or Plex under **Requests → Media Server**. See [Requests](docs/requests.md).
+- **Requests from your household:** add people under **Requests → Users**, or connect Jellyfin, Plex or both under **Requests → Media Server**. See [Requests](docs/requests.md).
 - **Apps made for Radarr and Sonarr:** generate a key under **Settings → General**, and use `http://<this computer>:7879/radarr` and `/sonarr` as their addresses. They can only read until you switch on **Allow changes through the API**.
 
 From here on, Slayarr works by itself: it reads the indexers every 30 minutes, sends what fits your quality profiles to the download client, and imports what is finished. Each of these can be switched off under **Settings** and **System → Tasks**.
@@ -218,7 +218,7 @@ From here on, Slayarr works by itself: it reads the indexers every 30 minutes, s
 
 ## How it compares
 
-| Program | In 0.1.7 | More |
+| Program | In 0.1.8 | More |
 | --- | --- | --- |
 | Radarr, Sonarr | Most of what they do, in one application | [Parity and testing](docs/radarr-sonarr.md) |
 | Prowlarr | Parity isn't the goal. Indexers are managed in Slayarr itself, and its Cardigann engine runs the definition files of Prowlarr's indexers once you import them | [Prowlarr and the Cardigann engine](docs/prowlarr.md) |

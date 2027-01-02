@@ -1081,24 +1081,26 @@ CREATE TRIGGER IF NOT EXISTS forget_person AFTER DELETE ON people BEGIN
  DELETE FROM requests WHERE person=old.id;
  DELETE FROM sessions WHERE owner='person:'||old.id;
 END;
--- The media server whose people may sign in here: Jellyfin or Plex. `key` is its API key, or the token of its
--- owner at Plex. `newcomers` lets everyone there in, and `inherit` makes its administrators those of Slayarr.
-CREATE TABLE IF NOT EXISTS media_server(id INTEGER PRIMARY KEY CHECK(id=1),kind TEXT NOT NULL,server TEXT NOT NULL,name TEXT NOT NULL,address TEXT NOT NULL,key TEXT NOT NULL,
+-- The media servers whose people may sign in here: one Jellyfin, one Plex, or both. `key` is the API key, or the token of
+-- the owner at Plex. `newcomers` lets everyone there in, and `inherit` makes its administrators those of Slayarr.
+CREATE TABLE IF NOT EXISTS media_server(kind TEXT PRIMARY KEY CHECK(kind IN ('jellyfin','plex')),server TEXT NOT NULL UNIQUE,name TEXT NOT NULL,address TEXT NOT NULL,key TEXT NOT NULL,
  owner TEXT NOT NULL,newcomers INTEGER NOT NULL DEFAULT 1,inherit INTEGER NOT NULL DEFAULT 1);
--- Who an account is on which server, and what that server last said about them.
-CREATE TABLE IF NOT EXISTS account_links(person INTEGER PRIMARY KEY,server TEXT NOT NULL,subject TEXT NOT NULL,admin INTEGER NOT NULL,present INTEGER NOT NULL DEFAULT 1,UNIQUE(server,subject));
--- What the administrator decided about an account. Without a row, the media server decides.
+-- Who an account is on each server, and what that server last said about them.
+CREATE TABLE IF NOT EXISTS account_links(person INTEGER NOT NULL,server TEXT NOT NULL,subject TEXT NOT NULL,admin INTEGER NOT NULL,present INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(person,server),UNIQUE(server,subject));
+-- What the administrator decided about an account. Without a row, the media servers decide.
 CREATE TABLE IF NOT EXISTS account_roles(person INTEGER PRIMARY KEY,admin INTEGER NOT NULL);
 CREATE TRIGGER IF NOT EXISTS forget_account AFTER DELETE ON people BEGIN
  DELETE FROM account_links WHERE person=old.id;
  DELETE FROM account_roles WHERE person=old.id;
 END;
--- `own` is a password at Slayarr, `here` a link with the present server, and `able` whether the account can sign in at all.
+-- `own` is a password at Slayarr, `here` a link with a connected server, `present` whether one of those lets the person in,
+-- and `able` whether the account can sign in at all.
 CREATE VIEW IF NOT EXISTS accounts AS
-SELECT p.id,p.name,p.auto,p.enabled,length(p.verifier)=32 AS own,l.person IS NOT NULL AS linked,s.id IS NOT NULL AS here,coalesce(l.present,0) AS present,r.admin AS role,
- coalesce(r.admin,s.inherit=1 AND l.present=1 AND l.admin=1,0) AS admin,
- p.enabled=1 AND (length(p.verifier)=32 OR s.id IS NOT NULL AND l.present=1) AS able
-FROM people p LEFT JOIN account_links l ON l.person=p.id LEFT JOIN media_server s ON s.server=l.server LEFT JOIN account_roles r ON r.person=p.id;
+SELECT p.id,p.name,p.auto,p.enabled,length(p.verifier)=32 AS own,s.person IS NOT NULL AS here,coalesce(s.present,0) AS present,r.admin AS role,
+ coalesce(r.admin,s.admin,0) AS admin,
+ p.enabled=1 AND (length(p.verifier)=32 OR coalesce(s.present,0)=1) AS able
+FROM people p LEFT JOIN (SELECT l.person,max(l.present=1) AS present,max(m.inherit=1 AND l.present=1 AND l.admin=1) AS admin FROM account_links l JOIN media_server m ON m.server=l.server GROUP BY l.person) s ON s.person=p.id
+ LEFT JOIN account_roles r ON r.person=p.id;
 -- More about people: the tags that titles get when they ask for them, and their ID at Jellyfin or a server like it.
 CREATE TABLE IF NOT EXISTS person_details(person INTEGER PRIMARY KEY,tags TEXT NOT NULL DEFAULT '[]',jellyfin TEXT UNIQUE);
 CREATE TRIGGER IF NOT EXISTS forget_person_details AFTER DELETE ON people BEGIN
@@ -1167,4 +1169,4 @@ DELETE FROM job_history WHERE job NOT IN(SELECT id FROM jobs) AND id NOT IN(SELE
 DELETE FROM release_data WHERE job NOT IN(SELECT id FROM jobs);
 DELETE FROM transfers WHERE job NOT IN(SELECT id FROM jobs);
 DROP TABLE temp.slayarr_upgrade;
-PRAGMA user_version=8;
+PRAGMA user_version=9;

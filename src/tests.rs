@@ -1862,7 +1862,7 @@ fn routes_update_history_and_proxy_config() -> Result<()> {
     let files = compat::read(&db, "/sonarr/api/v5/log/file/update")?;
     assert_eq!(files.as_array().unwrap().len(), 1);
     assert!(
-        logs::download(&db, files[0]["contentsUrl"].as_str().unwrap())?.contains("schema 3 to 8")
+        logs::download(&db, files[0]["contentsUrl"].as_str().unwrap())?.contains(&format!("schema 3 to {}", upgrade::VERSION))
     );
     assert!(logs::update_text(&db, "../update-1.txt").is_err());
     assert!(
@@ -1978,6 +1978,7 @@ fn storage_identifiers_and_provider_options_are_scoped() -> Result<()> {
 #[test]
 fn naming_convention_is_added_and_older_backups_are_known() -> Result<()> {
     let old = db();
+    upgrade::with_one_server(&old)?;
     upgrade::without_naming(&old)?;
     old.execute_batch("INSERT INTO media(id,kind,title,key,path) VALUES(1,'movie','Sintel 2010','sintel 2010|movie','media/Movies/Sintel (2010)/other.mkv'),(2,'movie','Spring 2019','spring 2019|movie',NULL)")?;
     let restored = maintenance::staged_copy(&old, "")?;
@@ -1992,6 +1993,28 @@ fn naming_convention_is_added_and_older_backups_are_known() -> Result<()> {
         db.execute("UPDATE media SET path=NULL WHERE id=1", [])?;
         naming::settle(db)?;
         assert_eq!(db.query_row("SELECT sum(naming_convention) FROM media", [], |r| r.get::<_, i64>(0))?, 0);
+    }
+    Ok(())
+}
+#[test]
+fn version_8_accounts_keep_their_media_server() -> Result<()> {
+    let old = db();
+    upgrade::with_one_server(&old)?;
+    old.execute_batch("INSERT INTO people(id,name,salt,verifier) VALUES(1,'olga','',''),(2,'rex','',''),(3,'gone','','');
+INSERT INTO media_server(id,kind,server,name,address,key,owner,newcomers,inherit) VALUES(1,'ferrofin','one','Living room','http://127.0.0.1:1','fixture','',0,1);
+INSERT INTO account_links(person,server,subject,admin,present) VALUES(1,'one','a',1,1),(2,'one','b',0,1),(3,'before','c',1,1);")?;
+    let restored = maintenance::staged_copy(&old, "")?;
+    upgrade::install(&old)?;
+    let current = maintenance::staged_copy(&old, "")?;
+    for db in [&old, &restored, &current] {
+        upgrade::install(db)?;
+        let server = db.query_row("SELECT kind,name,newcomers,inherit FROM media_server", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?)))?;
+        assert_eq!(server, ("jellyfin".into(), "Living room".into(), false, true));
+        let people = db.prepare("SELECT name,here,admin,able FROM accounts ORDER BY id")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<Vec<(String, bool, bool, bool)>>>()?;
+        assert_eq!(people, [("olga".into(), true, true, true), ("rex".into(), true, false, true), ("gone".into(), false, false, false)]);
+        assert_eq!(db.query_row("SELECT count(*) FROM account_links", [], |r| r.get::<_, i64>(0))?, 3);
+        db.execute("INSERT INTO account_links(person,server,subject,admin) VALUES(2,'two','7',0)", [])?;
+        db.execute("DELETE FROM account_links WHERE server='two'", [])?;
     }
     Ok(())
 }
@@ -2128,7 +2151,7 @@ INSERT INTO expected_quality VALUES(9,1080);")?;
     };
     for _ in 0..2 {
         upgrade::install(&db)?;
-        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?, 8);
+        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?, upgrade::VERSION);
         let files: Vec<(i64, i64)> = db
             .prepare("SELECT quality,target FROM media ORDER BY id")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -2204,7 +2227,7 @@ INSERT INTO jobs(id,title,url,media_id) VALUES(4,'Caminandes.S01E01.1080p.WEB-GR
     upgrade::install(&old)?;
     for db in [&old, &restored] {
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        assert_eq!(version, 8);
+        assert_eq!(version, upgrade::VERSION);
         let link = db.query_row("SELECT job,media_id,done FROM job_media", [], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
         })?;

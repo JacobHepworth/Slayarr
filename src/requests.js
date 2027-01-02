@@ -62,20 +62,37 @@ const autoHelp='New titles, repairs and better quality. A reported file goes to 
 const roleNames={server:'As on the media server',admin:'Administrator',user:'May only ask for titles'}
 // Limits of one person, or of everybody who has none of their own.
 const limitFields=(before,now,empty)=>[['movies','Movie limit','Movies that a person can ask for'],['seasons','Season limit','Seasons of series that a person can ask for'],['lookups','TMDB lookups per hour','Searches, lists and titles that TMDB is asked for. What Slayarr remembers is free. One search needs two']].map(([name,label,help])=>[before+name,label,now[name]??'','number',false,{help:help+'. Empty is '+empty+', 0 is no limit.'}])
+// Who somebody is on each connected server. One that can't be asked keeps the link as it is.
+async function linkFields(p){
+ const {servers}=await api('media-server'),plain=id=>id.replaceAll('-','').toLowerCase()
+ return Promise.all(servers.map(async({kind,name})=>{
+  const label=serverNames[kind]+' account',held=p?.links.find(l=>l.kind===kind)?.subject
+  let members;try{({members}=await api('media-server-people',{kind}))}catch(e){return {kind,warning:label+': '+e.message+' The link stays as it is.'}}
+  // Whoever the plugin joined to this account is the same person.
+  const own=held??(kind==='jellyfin'&&p?.jellyfin?members.find(m=>plain(m.subject)===plain(p.jellyfin))?.subject:undefined)??''
+  // The plugin may belong to another server. Its ID then has the field of its own.
+  if(kind==='jellyfin'&&p?.jellyfin&&!own)return {kind}
+  const free=members.filter(m=>m.subject===own||m.account===null).map(m=>[m.subject,m.name])
+  if(own&&!free.some(([id])=>id===own))free.push([own,'No longer on the server'])
+  return {kind,field:['link_'+kind,label,own,[['','None'],...free],false,{help:'Who this person is on '+name+'. People linked with another user are left out.'}]}
+ }))
+}
 async function editPerson(p){
+ const links=await linkFields(p),warnings=links.filter(l=>l.warning).map(l=>el('p',l.warning,'warning'))
  const roles=Object.entries(roleNames).filter(([k])=>k!=='server'||p?.linked),role=p?.role||'user',labels=(await api('tag-uses')).map(t=>t.title)
  const password=p?.linked&&!p.password?'Password at Slayarr (blank for none)':p?.password?'New password (blank keeps the present one)':'Password'
  const f=form([
   ['name','Name',p?.name||'','text',true],
-  ['password',password,'','password',false,{help:'Not needed with a Jellyfin user ID. A new password signs this person out everywhere.'}],
+  ['password',password,'','password',false,{help:'Not needed '+(links.length?'with an account from a media server. The first link replaces the password of anyone but an administrator, unless you enter a new one here':'with a Jellyfin user ID')+'. A new password signs this person out everywhere.'}],
   ['role','Permissions',role,roles],
   ['tags','Tags',p?.tags||'','text',false,{help:'Titles get these when a request for them is approved. '+(p?'':'Left empty, a tag is made from the name.')}],
-  ...p?.linked?[]:[['jellyfin','Jellyfin user ID',p?.jellyfin||'','text',false,{help:'Joins this account to a user of Jellyfin or a server like it. The plugin fills it in for new people.'}]],
+  ...links.flatMap(l=>l.field?[l.field]:[]),
+  ...p?.links.some(l=>l.kind==='jellyfin')||links.some(l=>l.kind==='jellyfin'&&l.field)?[]:[['jellyfin','Jellyfin user ID',p?.jellyfin||'','text',false,{help:'Joins this account to a user of Jellyfin or a server like it. The plugin fills it in for new people.'}]],
   ['auto','Approve requests at once',Number(p?.auto||0),addYes,false,{help:autoHelp}],
   ['enabled','May sign in',Number(p?.enabled??1),addYes],
   ...limitFields('',p||{},'as in Request Settings')
  ],'Save',d=>change('save-person',{...p&&{id:p.id},...d}))
- popup(p?'Edit '+p.name:'Add User',asking(f));suggestTags(f.elements.tags,labels)
+ popup(p?'Edit '+p.name:'Add User',...warnings,asking(f));suggestTags(f.elements.tags,labels)
 }
 // Many users at once, in the select mode that the library has, too.
 const userKey=p=>'user:'+p.id,usersCount=rows=>rows.length+(rows.length===1?' user':' users'),userIds=rows=>rows.map(p=>p.id).join()
@@ -106,12 +123,12 @@ function userBar(selected){
  return {bar:block('selectbar pickbar',...buttons,count),mark(){const all=selected();count.textContent=usersCount(all)+' selected';for(const b of buttons)b.disabled=!all.length}}
 }
 async function peoplePage(gen){
- const [people,{server,ready}]=await Promise.all([api('people'),api('media-server')]);if(gen!==seq)return
+ const [people,{servers,ready}]=await Promise.all([api('people'),api('media-server')]);if(gen!==seq)return
  $('panel').append(el('h2','Users'),el('p','Administrators reach everything. Everyone else reaches the request page, at the same address as this one.'))
  if(!ready)return needsAccount()
  tool('Add','Add User',()=>editPerson());tool('View','Request Page',()=>window.open(BASE+'/requests'));tool('Link','Media Server',()=>go('Media Server'))
  if(!people.length)return empty('No users yet','Add an account for everyone who may ask for titles, or let them sign in with their account from a media server.',button('Add a user',()=>editPerson(),'primary'))
- const from=p=>[p.linked?server.name:'',p.password?'Slayarr':'',!p.linked&&p.jellyfin?'Jellyfin plugin':''].filter(Boolean).join(' and ')||'No way to sign in'
+ const from=p=>[...p.links.map(l=>servers.find(s=>s.kind===l.kind)?.name+' ('+serverNames[l.kind]+')'),p.password?'Slayarr':'',p.jellyfin&&!p.links.some(l=>l.kind==='jellyfin')?'Jellyfin plugin':''].filter(Boolean).join(' and ')||'No way to sign in'
  const users=people.map(p=>({...p,title:p.name})),known=new Set(users.map(userKey));for(const key of [...chosen])if(!known.has(key))chosen.delete(key)
  const picks=makePicks(chosen,userKey),bar=selectMode?userBar(()=>users.filter(picks.has)):null
  tool('Edit',selectMode?'Stop Selecting':'Edit Users',async()=>{selectMode=!selectMode;chosen.clear();const y=scrollY;await render();scrollTo(0,y)},selectMode?'on':'')

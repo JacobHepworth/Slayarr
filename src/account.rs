@@ -183,7 +183,7 @@ pub fn welcome(db: &Connection) -> Result<Value> {
     let ready = ready(db)?;
     let first = if ready { Value::Null } else { json!({"code":needs_code(db)?}) };
     let account = ready || db.prepare_cached("SELECT 1 FROM people LIMIT 1")?.exists([])?;
-    Ok(json!({"error":"Sign in first","account":account,"first":first,"sso":identity::provider_name(),"server":household::offer(db)?}))
+    Ok(json!({"error":"Sign in first","account":account,"first":first,"sso":identity::provider_name(),"servers":household::offer(db)?}))
 }
 
 /// Without "Remember me" a session ends with the browser, or after a week without use. It is renewed in the second half.
@@ -459,12 +459,12 @@ fn sign_in_as(db: &Connection, name: &str, password: &str, guess: Guess) -> Resu
         id: i64,
         salt: Vec<u8>,
         hash: Vec<u8>,
-        here: bool,
+        there: bool,
     }
-    // Someone from the media server whom only the request API knows so far has no password here either.
+    // Somebody without a password here can only mean the one at Jellyfin: also whom only Plex or the request API knows so far.
     let known = db
-        .prepare_cached("SELECT p.id,p.salt,p.verifier,a.here OR a.own=0 AND EXISTS(SELECT 1 FROM person_details d WHERE d.person=p.id AND d.jellyfin IS NOT NULL) FROM people p JOIN accounts a ON a.id=p.id WHERE p.name=?")?
-        .query_row([name], |r| Ok(Known { id: r.get(0)?, salt: r.get(1)?, hash: r.get(2)?, here: r.get(3)? }))
+        .prepare_cached("SELECT p.id,p.salt,p.verifier,EXISTS(SELECT 1 FROM account_links l JOIN media_server s ON s.server=l.server WHERE l.person=p.id AND s.kind='jellyfin') OR a.own=0 AND (a.here OR EXISTS(SELECT 1 FROM person_details d WHERE d.person=p.id AND d.jellyfin IS NOT NULL)) FROM people p JOIN accounts a ON a.id=p.id WHERE p.name=?")?
+        .query_row([name], |r| Ok(Known { id: r.get(0)?, salt: r.get(1)?, hash: r.get(2)?, there: r.get(3)? }))
         .optional()?;
     let own = known.as_ref().filter(|k| k.hash.len() == 32);
     // This takes as long for a name that nobody has.
@@ -472,7 +472,7 @@ fn sign_in_as(db: &Connection, name: &str, password: &str, guess: Guess) -> Resu
     let id = match own {
         Some(k) if equal(&hash, &k.hash) => k.id,
         // A password for an account of Slayarr's own never leaves it.
-        _ if known.as_ref().is_some_and(|k| !k.here) => bail!(REFUSED),
+        _ if known.as_ref().is_some_and(|k| !k.there) => bail!(REFUSED),
         _ => match household::password(db, name, password) {
             Ok(id) => id.context(REFUSED)?,
             Err(e) => {

@@ -2,7 +2,7 @@
 use super::*;
 use rusqlite::OptionalExtension;
 
-pub const VERSION: i64 = 8;
+pub const VERSION: i64 = 9;
 pub const SCHEMA: &str = include_str!("schema.sql");
 /// The last schema that stored resolutions instead of exact qualities. Older snapshots are checked against it.
 pub const SCHEMA_5: &str = include_str!("schema5.sql");
@@ -15,6 +15,27 @@ const NAMING: &str = "ALTER TABLE media ADD COLUMN naming_convention BOOLEAN NOT
 pub fn without_naming(db: &Connection) -> Result<()> {
     db.execute_batch("DROP TRIGGER live_naming; ALTER TABLE media DROP COLUMN naming_convention")?;
     Ok(())
+}
+
+/// Accounts as version 8 had them: one media server, and one link for each account.
+const ACCOUNTS_8: &str = "DROP VIEW accounts; DROP TABLE media_server; DROP TABLE account_links;
+CREATE TABLE IF NOT EXISTS media_server(id INTEGER PRIMARY KEY CHECK(id=1),kind TEXT NOT NULL,server TEXT NOT NULL,name TEXT NOT NULL,address TEXT NOT NULL,key TEXT NOT NULL,
+ owner TEXT NOT NULL,newcomers INTEGER NOT NULL DEFAULT 1,inherit INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS account_links(person INTEGER PRIMARY KEY,server TEXT NOT NULL,subject TEXT NOT NULL,admin INTEGER NOT NULL,present INTEGER NOT NULL DEFAULT 1,UNIQUE(server,subject));
+CREATE VIEW IF NOT EXISTS accounts AS
+SELECT p.id,p.name,p.auto,p.enabled,length(p.verifier)=32 AS own,l.person IS NOT NULL AS linked,s.id IS NOT NULL AS here,coalesce(l.present,0) AS present,r.admin AS role,
+ coalesce(r.admin,s.inherit=1 AND l.present=1 AND l.admin=1,0) AS admin,
+ p.enabled=1 AND (length(p.verifier)=32 OR s.id IS NOT NULL AND l.present=1) AS able
+FROM people p LEFT JOIN account_links l ON l.person=p.id LEFT JOIN media_server s ON s.server=l.server LEFT JOIN account_roles r ON r.person=p.id;
+PRAGMA user_version=8;";
+/// Makes an empty database look as version 8 did, to recognise its snapshots.
+pub fn with_one_server(db: &Connection) -> Result<()> {
+    db.execute_batch(ACCOUNTS_8)?;
+    Ok(())
+}
+/// Whether the accounts are still those of version 8.
+fn one_server(db: &Connection) -> Result<bool> {
+    Ok(db.prepare("SELECT 1 FROM pragma_table_info('media_server') WHERE name='id'")?.exists([])?)
 }
 
 /// Objects whose definition changed in version 6. They are recreated by the schema that follows.
@@ -212,7 +233,23 @@ DROP TABLE IF EXISTS list_owned; DROP TABLE IF EXISTS list_members; DROP TABLE I
     if !db.prepare("SELECT 1 FROM pragma_table_info('media') WHERE name='naming_convention'")?.exists([])? {
         db.execute_batch(NAMING)?;
     }
+    let single = one_server(db)?;
+    if single {
+        db.execute_batch(
+            "DROP VIEW IF EXISTS accounts;
+CREATE TEMP TABLE old_server AS SELECT * FROM media_server; CREATE TEMP TABLE old_links AS SELECT * FROM account_links;
+DROP TABLE media_server; DROP TABLE account_links;",
+        )?;
+    }
     db.execute_batch(SCHEMA)?;
+    if single {
+        // Earlier versions kept Ferrofin as a kind of its own.
+        db.execute_batch(
+            "INSERT INTO media_server(kind,server,name,address,key,owner,newcomers,inherit) SELECT replace(kind,'ferrofin','jellyfin'),server,name,address,key,owner,newcomers,inherit FROM old_server;
+INSERT INTO account_links(person,server,subject,admin,present) SELECT person,server,subject,admin,present FROM old_links;
+DROP TABLE temp.old_server; DROP TABLE temp.old_links;",
+        )?;
+    }
     if hooked {
         connections::convert(db)?;
         lists::convert(db)?;

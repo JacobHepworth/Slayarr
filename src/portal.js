@@ -41,10 +41,10 @@ function signIn(v={}){
  // Without an administrator there is nobody to answer yet.
  if(v.first&&!v.account)return location.replace(BASE+'/login')
  const other=[]
- if(v.server?.kind==='plex'){const a=el('a','Sign in with Plex');a.href=BASE+'/login/plex?rememberMe=true';other.push(a)}
+ if(v.servers?.includes('plex')){const a=el('a','Sign in with Plex');a.href=BASE+'/login/plex?rememberMe=true';other.push(a)}
  if(v.sso){const a=el('a','Sign in with '+v.sso);a.href=BASE+'/login/sso?rememberMe=true';other.push(a)}
  const full=el('a','Administrator sign-in');full.href=BASE+'/login';other.push(full)
- popup('Sign in to Slayarr',...v.server&&v.server.kind!=='plex'?[el('p','Your Jellyfin account works here.')]:[],form([['username','Username','text',true],['password','Password','password',true],['rememberMe','Remember me',[['true','Until you log out'],['','Until the browser closes']]]],'Sign in',async d=>{await send('login',d);$('modal').close();await start()}),block('actions',...other))
+ popup('Sign in to Slayarr',...v.servers?.includes('jellyfin')?[el('p','Your Jellyfin account works here.')]:[],form([['username','Username','text',true],['password','Password','password',true],['rememberMe','Remember me',[['true','Until you log out'],['','Until the browser closes']]]],'Sign in',async d=>{await send('login',d);$('modal').close();await start()}),block('actions',...other))
 }
 
 let resume=0,queue=Promise.resolve()
