@@ -56,6 +56,8 @@ const PLAIN: &[(&str, &str, &str, Kind, &str)] = &[
     ("mediamanagement", "seasonPackUpgradeThreshold", "pack_threshold", Percent(100.), "sonarr"),
     // Only the web page has these, so no API reads their section.
     ("page", "style", "style", Choice(&["hero", "villain"]), ""),
+    ("page", "colorBlind", "color_blind", Flag(false), ""),
+    ("page", "highContrast", "high_contrast", Flag(false), ""),
     ("page", "proxyWireguard", "proxy_wireguard", Flag(false), ""),
     ("page", "wireguardKillSwitch", "wireguard_killswitch", Flag(true), ""),
     ("ui", "calendarWeekColumnHeader", "week_header", Text("ddd M/D"), ""),
@@ -271,7 +273,7 @@ pub fn overview(db: &Connection) -> Result<Value> {
     host["wireguardConfig"] = json!(wireguard::mask(&option(db, "wireguard_config")?));
     host["wireguardKillSwitch"] = json!(flag(db, "wireguard_killswitch")?);
     Ok(
-        json!({"locale":words::locale(db)?,"locales":words::choices(),"words":words::dictionary(words::locale(db)?),"style":text(db,"style")?,"ui":read(db,"prowlarr","ui")?,"look":read(db,"radarr","ui")?,"seriesui":read(db,"sonarr","ui5")?,"host":host,"languages":languages::choices(),"indexer":read(db,"radarr","indexer")?,"media":read(db,"sonarr","mediamanagement")?,"movies":read(db,"radarr","mediamanagement")?,"clients":read(db,"sonarr","downloadclient")?,"filmclients":read(db,"radarr","downloadclient")?,"metadata":read(db,"sonarr","metadata")?,"ratings":read(db,"radarr","metadata")?,"countries":COUNTRIES}),
+        json!({"locale":words::locale(db)?,"locales":words::choices(),"words":words::dictionary(words::locale(db)?),"style":text(db,"style")?,"colorBlind":flag(db,"color_blind")?,"highContrast":flag(db,"high_contrast")?,"ui":read(db,"prowlarr","ui")?,"look":read(db,"radarr","ui")?,"seriesui":read(db,"sonarr","ui5")?,"host":host,"languages":languages::choices(),"indexer":read(db,"radarr","indexer")?,"media":read(db,"sonarr","mediamanagement")?,"movies":read(db,"radarr","mediamanagement")?,"clients":read(db,"sonarr","downloadclient")?,"filmclients":read(db,"radarr","downloadclient")?,"metadata":read(db,"sonarr","metadata")?,"ratings":read(db,"radarr","metadata")?,"countries":COUNTRIES}),
     )
 }
 fn put(db: &Connection, k: &str, value: &str) -> Result<()> {
@@ -484,6 +486,12 @@ pub fn ui(db: &mut Connection, f: &Fields) -> Result<Value> {
     if let Some(style) = &style {
         ensure!(style.as_str().is_some_and(|s| choices("", "page", "style").contains(&s)), "The theme must be hero or villain");
     }
+    let mut looks = Vec::new();
+    for (field, name) in [("colorBlind", "color_blind"), ("highContrast", "high_contrast")] {
+        if let Some(on) = value.as_object_mut().filter(|_| section == "ui").and_then(|v| v.remove(field)) {
+            looks.push((name, on.as_bool().with_context(|| format!("{field} must be true or false"))?));
+        }
+    }
     let mut wg_mode: Option<bool> = None;
     let mut wg_kill: Option<bool> = None;
     let mut wg_conf: Option<String> = None;
@@ -553,6 +561,9 @@ pub fn ui(db: &mut Connection, f: &Fields) -> Result<Value> {
     )?;
     if let Some(style) = style.as_ref().and_then(Value::as_str) {
         put(db, "style", style)?;
+    }
+    for (name, on) in looks {
+        put(db, name, if on { "1" } else { "0" })?;
     }
     if section == "host" && (wg_mode.is_some() || wg_kill.is_some() || wg_conf.is_some()) {
         let tx = writing(db)?;

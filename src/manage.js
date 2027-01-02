@@ -110,7 +110,8 @@ let prefs=null
 function tr(label){return prefs?.words?.[label]??label}
 async function storePreferences(section,body){prefs=await api('save-preferences',{section,body:JSON.stringify(body)})}
 // Themes
-const themes=[['hero','light','Hero (light)'],['hero','dark','Hero (dark)'],['villain','light','Villain (light)'],['villain','dark','Villain (dark)']]
+const themes=[['hero','light',false,'Hero (light)'],['hero','dark',false,'Hero (dark)'],['villain','light',false,'Villain (light)'],['villain','dark',false,'Villain (dark)'],
+ ['hero','light',true,'Hero (light, color blind)'],['hero','dark',true,'Hero (dark, color blind)'],['villain','light',true,'Villain (light, color blind)'],['villain','dark',true,'Villain (dark, color blind)']]
 // Older versions kept light or dark in the browser. That counts until the next choice.
 function themeSide(){return localStorage.theme||prefs?.ui.theme||'auto'}
 function currentTheme(){
@@ -122,19 +123,23 @@ async function setTheme(choice){
  try{prefs=await api('save-preferences',{section:'ui',body:JSON.stringify(choice)});localStorage.removeItem('theme')}finally{nav()}
 }
 function markThemes(root=document){
- for(const look of root.querySelectorAll('.look'))look.setAttribute('aria-pressed',String(look.dataset.style===prefs?.style&&look.dataset.side===currentTheme()))
+ for(const look of root.querySelectorAll('.look'))look.setAttribute('aria-pressed',String(look.dataset.style===prefs?.style&&look.dataset.side===currentTheme()&&look.dataset.blind===String(!!prefs?.colorBlind)))
  for(const auto of root.querySelectorAll('.autoside'))auto.checked=themeSide()==='auto'
+ for(const contrast of root.querySelectorAll('.contrast'))contrast.checked=!!prefs?.highContrast
 }
 function themePicker(){
- const looks=themes.map(([style,side,name])=>{
-  const look=button(name,()=>setTheme({style,theme:side}),'look')
-  look.dataset.style=style;look.dataset.side=side;look.prepend(el('span','','sample'))
+ const looks=themes.map(([style,side,blind,name])=>{
+  const look=button(name,()=>setTheme({style,theme:side,colorBlind:blind}),'look')
+  look.dataset.style=style;look.dataset.side=side;look.dataset.blind=String(blind);look.prepend(el('span','','sample'))
   return look
  })
  const auto=el('input','','autoside'),label=el('label','','followside')
  auto.type='checkbox';auto.onchange=()=>run(()=>setTheme({theme:auto.checked?'auto':currentTheme()}))
  label.append(auto,el('span','Choose light or dark like the device'))
- const box=block('themepicker',block('looks',...looks),label)
+ const contrast=el('input','','contrast'),beside=el('label','','followside')
+ contrast.type='checkbox';contrast.onchange=()=>run(()=>setTheme({highContrast:contrast.checked}))
+ beside.append(contrast,el('span','High contrast'))
+ const box=block('themepicker',block('looks',...looks),label,beside)
  markThemes(box)
  return box
 }
@@ -179,6 +184,7 @@ function runtime(minutes){return prefs.look.movieRuntimeFormat==='minutes'||minu
 // The server already sent the page in the saved style. This follows a change of it.
 function showStyle(){
  const style=prefs?.style
+ if(prefs){document.body.classList.toggle('colorblind',!!prefs.colorBlind);document.body.classList.toggle('highcontrast',!!prefs.highContrast)}
  if(!style||document.body.classList.contains(style))return
  document.body.classList.remove('hero','villain');document.body.classList.add(style)
  $('brand').querySelector('img').src=document.querySelector('link[type="image/svg+xml"]').href=BASE+'/'+style+'.svg'

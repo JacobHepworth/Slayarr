@@ -697,7 +697,9 @@ fn within<'a>(url: &'a str, base: &str) -> Option<&'a str> {
 /// A page in the theme the person chose, with its logo.
 fn styled(db: &Connection, page: &str) -> Result<String> {
     let style = preferences::text(db, "style")?;
-    Ok(based(&page.replace("<body class=\"hero\">", &format!("<body class=\"{style}\">")).replace("/hero.svg", &format!("/{style}.svg"))))
+    let blind = if preferences::flag(db, "color_blind")? { " colorblind" } else { "" };
+    let contrast = if preferences::flag(db, "high_contrast")? { " highcontrast" } else { "" };
+    Ok(based(&page.replace("<body class=\"hero\">", &format!("<body class=\"{style}{blind}{contrast}\">")).replace("/hero.svg", &format!("/{style}.svg"))))
 }
 /// A page whose links include the path in front.
 fn based(page: &str) -> String {

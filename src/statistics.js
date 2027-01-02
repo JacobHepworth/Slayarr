@@ -25,6 +25,8 @@ function ringPart(from,to){
 const chartLabel=(title,items)=>title+': '+items.map(i=>i.label+' '+plainNumber(i.value)).join(', ')
 // What a person left out of the charts.
 const leftOut=new Set()
+// The themes for colour blindness have the stripes too.
+const striped=()=>prefs.ui.enableColorImpairedMode||prefs.colorBlind
 // A ring and its legend, which has every number, so that nothing depends on the colours. For people who can't tell them
 // apart, the parts have stripes as well.
 function ringChart(title,items){
@@ -36,9 +38,9 @@ function ringChart(title,items){
   for(const item of parts){
    const d=ringPart(from,from+item.value/whole),n=items.indexOf(item);from+=item.value/whole
    picture.append(drawing('path',{d,class:'slice '+item.color+(parts.length>1?'':' alone')},drawing('title',{},tr(item.label)+' '+plainNumber(item.value)+' ('+shareOf(item.value,whole)+')')))
-   if(prefs.ui.enableColorImpairedMode&&n)picture.append(drawing('path',{d,class:'texture',fill:'url(#texture'+n+')'}))
+   if(striped()&&n)picture.append(drawing('path',{d,class:'texture',fill:'url(#texture'+n+')'}))
   }
-  if(prefs.ui.enableColorImpairedMode)picture.prepend(drawing('defs',{},...items.slice(1).map((_,n)=>drawing('pattern',{id:'texture'+(n+1),width:7,height:7,patternUnits:'userSpaceOnUse',patternTransform:'rotate('+[45,135,0][n%3]+')'},drawing('rect',{width:2.5,height:7})))))
+  if(striped())picture.prepend(drawing('defs',{},...items.slice(1).map((_,n)=>drawing('pattern',{id:'texture'+(n+1),width:7,height:7,patternUnits:'userSpaceOnUse',patternTransform:'rotate('+[45,135,0][n%3]+')'},drawing('rect',{width:2.5,height:7})))))
   const legend=block('legend',...items.map((item,n)=>{
    const off=leftOut.has(title+item.label),b=button('',()=>{off?leftOut.delete(title+item.label):leftOut.add(title+item.label);draw()},'key'+(off?' off':''))
    b.append(el('span','','swatch '+item.color+' stripes'+n),el('span',item.label),el('strong',plainNumber(item.value)));if(!off)b.append(raw(el('span','('+shareOf(item.value,whole)+')')))

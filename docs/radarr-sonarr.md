@@ -64,7 +64,7 @@ Slayarr aims to behave like Radarr for films and like Sonarr for series. Where t
 - After a season search, Slayarr can go on to look for each missing episode by itself.
 - **Auto Import** finds the closest title for new files and asks about the unsure ones.
 - A finished download can be checked against the TMDB screenshot of its episode, or by an image classifier that you supply. Both are off at first.
-- A [request page](requests.md), a [WireGuard tunnel](networking.md#outgoing-requests), a bell with news, two themes, and a command interface.
+- A [request page](requests.md), a [WireGuard tunnel](networking.md#outgoing-requests), a bell with news, two themes with versions for color blindness and a high contrast mode, and a command interface.
 
 ## How it was tested
 

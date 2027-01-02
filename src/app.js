@@ -264,7 +264,7 @@ let more=rows.length>50;if(more)rows.pop()
 let master=el('input');master.type='checkbox';master.ariaLabel='Select page';master.onchange=()=>document.querySelectorAll('tbody input').forEach(x=>{x.checked=master.checked;x.onchange()})
 table([master,'','Title','Release','Quality','Status','Tags','Actions'],rows,i=>{
 let cb=el('input');cb.type='checkbox';cb.ariaLabel=i.title;cb.onchange=()=>cb.checked?chosen.add(i.id):chosen.delete(i.id)
-let m=button('',()=>change('toggle',{id:i.id}),'','Monitor');m.title=i.monitor?'Monitored':'Unmonitored';m.style.color=i.monitor?'#2798c1':'#aaa'
+let m=button('',()=>change('toggle',{id:i.id}),'','Monitor');m.title=i.monitor?'Monitored':'Unmonitored';m.style.color=i.monitor?'var(--link)':'var(--muted)'
 return [cb,m,i.kind==='episode'?link(i.title,()=>episodeWindow(i.id)):titleLink(i),day(i.air)||'—',profileName(i.target),qualityBadge(i),i.tag||'',actions(button('',()=>searchTitle(i),'','Search'),button('',()=>manual(i),'','Edit'))]})
 if(stack.length)$('paging').append(button('Previous',()=>{after=stack.pop();return render()}))
 $('paging').append(el('small',rows.length+' titles • Page '+(stack.length+1)))
