@@ -172,18 +172,18 @@ function manageClients(){
   })))},true]])
 }
 function mappingEditor(i={}){
- popup((i.id?'Edit':'Add')+' Remote Path Mapping',asking(form([['host','Host',i.host,'text',true,{help:'As in the settings of the download client'}],['remotePath','Remote Path',i.remotePath,'text',true,{help:'The folder as the client names it'}],['localPath','Local Path',i.localPath||'inbox/','folder',true,{help:'The same folder as Slayarr sees it, under inbox'}]],'Save',d=>change('save-mapping',i.id?{...d,id:i.id}:d))))
+ popup((i.id?'Edit':'Add')+' Remote Path Mapping',asking(form([['host','Host',i.host,'text',true,{help:'As in the settings of the download client'}],['remotePath','Remote Path',i.remotePath,'text',true,{help:'The folder as the client names it'}],['localPath','Local Path',i.localPath||'/downloads/','folder',true,{help:'The same folder as Slayarr sees it, such as /downloads/'}]],'Save',d=>change('save-mapping',i.id?{...d,id:i.id}:d))))
 }
+const addClient=()=>picker('Add Download Client',[true,false].map(usenet=>[usenet?'Usenet':'Torrents',clientKinds.filter(k=>usenetKinds.includes(k[0])===usenet).map(k=>({name:k[1],open:()=>clientEditor({kind:k[0]})}))]))
 async function clientsPage(gen){
  const [o,p,maps]=await Promise.all([api('options'),api('preferences'),api('mappings')]);if(gen!==seq)return
- const add=()=>picker('Add Download Client',[true,false].map(usenet=>[usenet?'Usenet':'Torrents',clientKinds.filter(k=>usenetKinds.includes(k[0])===usenet).map(k=>({name:k[1],open:()=>clientEditor({kind:k[0]})}))]))
- settingsTools();tool('Add','Add Download Client',add);tool('Check','Test All Clients',()=>testClients(o.clients));tool('Edit','Manage Clients',manageClients)
+ settingsTools();tool('Add','Add Download Client',addClient);tool('Check','Test All Clients',()=>testClients(o.clients));tool('Edit','Manage Clients',manageClients)
  $('panel').append(el('h1','Download Clients'),el('p','The programs that download what Slayarr finds.'))
  const cards=el('div','','cards')
  cards.append(...o.clients.map(c=>block('card',block('cardhead',raw(link(c.name,()=>clientEditor(c))),badge(c.enable?'Enabled':'Disabled',c.enable?'good':'')),
   block('cardbody',block('labels',raw(el('span',c.implementationName)),badge(c.protocol)),el('small','Priority '+c.priority),c.tagNames?raw(el('small',c.tagNames)):'',testBadge(testedClients,c.id)),
   actions(button('Edit',()=>clientEditor(c)),button('Clone',()=>clientEditor(c,true)),button('Test',async()=>{const {message}=await testClient(c);testedClients.set(c.id,'');await render();note(c.name+': '+message)}),button('Remove',()=>leave('download client',c.name,'remove-client',{id:c.id}))))))
- $('panel').append(o.clients.length?cards:el('p','There are no download clients yet. Add one to send releases to it.'),actions(button('Add Download Client',add,'primary')))
+ $('panel').append(o.clients.length?cards:el('p','There are no download clients yet. Add one to send releases to it.'),actions(button('Add Download Client',addClient,'primary')))
  const sources={downloadclient:p.clients,filmclients:p.filmclients},x=(key,label,type,more)=>['downloadclient',key,label,type,more]
  settingGroup('Completed Download Handling',sources,[x('enableCompletedDownloadHandling','Enable'),['filmclients','checkForFinishedDownloadInterval','Check For Finished Downloads Interval (minutes)','number',{min:1,max:1440}],x('downloadClientWorkingFolders','Download Client Working Folders','text')],{caption:'What happens when a download is ready.'})
  settingGroup('Failed Download Handling',sources,[x('autoRedownloadFailed','Redownload Failed'),x('autoRedownloadFailedFromInteractiveSearch','Redownload Failed from Interactive Search','',{when:d=>d.autoRedownloadFailed==='1'})],{caption:'What happens when a download fails.'})
@@ -192,7 +192,7 @@ async function clientsPage(gen){
   return api('configure',d)
  }),el('h3','Download Safety'),el('p','Torrents are checked as soon as the client knows their files. One with a blocked file type is deleted with its files, blocked and replaced. A torrent without progress moves to the end of the queue in its client, and the queue here recommends replacing it. It is never deleted for that.'),
  settingsForm('safety',[['block_files','Remove torrents with dangerous files',Number(o.block_files||0),addYes],['blocked_files','Blocked file types',o.blocked_files,'text',false,{help:'An empty field brings back the defaults'}],['hung_hours','Hours without progress before a torrent counts as hung',String(o.hung_hours),'number',true,{min:0,help:'Zero turns this off'}]],d=>api('configure',d)))
- $('results').append(el('h2','Remote Path Mappings'),el('p','Only needed when a client runs elsewhere and names its folders differently. The most specific mapping for a folder and host counts. Slayarr reads finished downloads from inbox.'))
+ $('results').append(el('h2','Remote Path Mappings'),el('p','Only needed when a client runs elsewhere and names its folders differently. The most specific mapping for a folder and host counts.'))
  if(maps.length)table(['Host','Remote Path','Local Path','Actions'],maps,i=>[raw(el('span',i.host)),raw(el('span',i.remotePath)),raw(el('span',i.localPath)),actions(button('Locate file',()=>locateRemote(i)),button('Edit',()=>mappingEditor(i)),button('Remove',()=>leave('path mapping',i.host+' '+i.remotePath,'delete-mapping',{id:i.id})))])
- $('results').append(actions(button('Add Remote Path Mapping',()=>mappingEditor()),button('Browse folders',()=>go('Files','inbox'))))
+ $('results').append(actions(button('Add Remote Path Mapping',()=>mappingEditor()),button('Browse folders',()=>go('Files','/'))))
 }

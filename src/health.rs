@@ -192,6 +192,7 @@ fn found(db: &Connection) -> Result<Vec<Finding>> {
         if facts["removes"] == true && once.insert(("DownloadClientRemovesCompletedDownloadsCheck", "")) {
             say(59, "DownloadClientRemovesCompletedDownloadsCheck", "warning", format!("{name} removes completed downloads by itself, possibly before they are imported"), "downloadClientRemovesCompletedDownloads", "download-client-removes-completed-downloads", "");
         }
+        let shelves = roots::Shelves::load(db)?;
         let host = client::endpoint_host(&url)?;
         for (n, (group, app)) in [("movie", "radarr"), ("tv", "sonarr")].into_iter().enumerate() {
             let n = n as i64;
@@ -202,14 +203,14 @@ fn found(db: &Connection) -> Result<Vec<Finding>> {
             }
             let Some(folder) = facts["folders"][group].as_str().filter(|s| !s.is_empty()) else { continue };
             let own = files::scoped(folder).ok();
-            if own.as_ref().is_some_and(|path| path.starts_with("media")) {
+            if own.as_ref().is_some_and(|path| shelves.near(path)) {
                 if once.insert(("DownloadClientRootFolderCheck", app)) {
                     say(62 + n, "DownloadClientRootFolderCheck", "warning", format!("{name} puts downloads in the library folder {folder}. Give downloads a folder of their own."), "downloadClientRootFolder", "downloads-in-root-folder", app);
                 }
                 continue;
             }
             // Slayarr always runs in a container.
-            let here = files::mapped(db, &host, folder).is_ok_and(|path| Path::new("inbox").join(path).is_dir());
+            let here = files::mapped(db, &host, folder).is_ok_and(|path| files::downloads().join(path).is_dir());
             if !here && catalog::option(db, "auto")? == "1" && once.insert(("RemotePathMappingCheck", app)) {
                 say(64 + n, "RemotePathMappingCheck", "error", format!("{name} puts downloads in {folder}, which does not exist inside the container. Review the path mappings and the volumes of the container."), "remotePathMappingDockerFolderMissing", "docker-bad-remote-path-mapping", app);
             }

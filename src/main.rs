@@ -59,6 +59,7 @@ mod lists;
 mod logs;
 mod maintenance;
 mod messages;
+mod headway;
 mod migrate;
 mod originals;
 mod naming;
@@ -283,6 +284,7 @@ fn api(db: &mut Connection, path: &str, f: &Fields) -> Result<Value> {
             );
         }
         "backup" => format!("Created {}", maintenance::snapshot(db, "backup")?),
+        "import-progress" => return Ok(headway::show()),
         "import-server" => return migrate::server(db, f),
         "backups" => return maintenance::backups(db),
         "retired-backups" => return maintenance::catalogue(db, true),
@@ -574,6 +576,7 @@ fn interface(db: &Connection) -> Result<String> {
                 include_str!("formats.js"),
                 "\n",
                 include_str!("sources.js"),
+                include_str!("setup.js"),
                 include_str!("importlists.js"),
                 include_str!("connect.js"),
                 include_str!("tagging.js"),
@@ -1370,7 +1373,6 @@ fn main() -> Result<()> {
     let server = std::sync::Arc::new(server::Server::open(&bind, port).context("Cannot bind web interface")?);
     let _ = PORT.set(server.address().port());
     std::fs::create_dir_all("media")?;
-    std::fs::create_dir_all("inbox")?;
     let restoring = std::env::args().nth(1).as_deref() == Some("restore");
     let mut greeter = (!restoring).then(|| starting::Greeter::start(&server));
     let mut init = open()?;
@@ -1419,6 +1421,7 @@ fn main() -> Result<()> {
     requests::reopen(&init)?;
     {
         let tx = writing(&init)?;
+        roots::settle(&tx)?;
         account::convert(&tx)?;
         tx.commit()?;
     }

@@ -3,7 +3,7 @@ async function fileBrowser(gen){
  tool('Library','Library',()=>go('Library'))
  tool('Import','Manual Import',()=>go('Manual Import',q))
  let d=await api('filesystem',{path:q&&!q.endsWith('/')?q+'/':q,includeFiles:1});if(gen!==seq)return
- const path=block('bar',link('All folders',()=>go('Files','/')),link('Media',()=>go('Files','media/')),link('Inbox',()=>go('Files','inbox/')))
+ const path=block('bar',link('All folders',()=>go('Files','/')),link('Media',()=>go('Files','media/')))
  let parts=q.startsWith('/')?['']:[]
  for(const part of q.split('/').filter(Boolean)){
   parts.push(part);let dest=parts.join('/')+'/'
@@ -18,10 +18,10 @@ async function fileBrowser(gen){
 function locateRemote(i={}){
  popup('Locate downloaded file',form([['host','Host',i.host,'text',true],['path','Remote file',i.remotePath,'text',true]],'Locate',async d=>{
   const v=await api('map-path',d)
-  const row=(await api('inbox')).find(r=>r.file===v.file)
-  if(!row)throw Error('The mapped path must point to a supported file in inbox.')
+  const file=v.file[0]==='/'?v.file:'inbox/'+v.file,row=(await api('importable',{folder:file})).find(r=>r.file===v.file)
+  if(!row)throw Error('There is no video at '+file)
   if(row.done)throw Error('This file is already imported.')
-  $('modal').close();return go('Manual Import',('inbox/'+row.file).split('/').slice(0,-1).join('/'))
+  $('modal').close();return go('Manual Import',file.split('/').slice(0,-1).join('/'))
  }))
 }
 async function profilePage(gen){
@@ -231,13 +231,40 @@ async function recyclePage(gen){
 }
 
 
+// After one of them, the other is usually at the same address with its own port.
+let otherAddress=''
 // Takes in a running Radarr or Sonarr, or a backup of one: first a look at it, then the folders, then the import.
-function importBackup(){
+async function importBackup(){
  const upload=async(file,params)=>{
   const res=await fetch(BASE+'/import-backup?'+new URLSearchParams(params),{method:'POST',headers:{'X-Slayarr':'1'},body:file,redirect:'error'})
   const v=await res.json().catch(()=>({}))
   if(!res.ok)throw Error(v.error||'The import failed (HTTP '+res.status+').')
   return v
+ }
+ const lasting=s=>s<60?'less than a minute left':s<5400?'about '+(s<90?'1 minute':Math.round(s/60)+' minutes')+' left':'about '+(Math.round(s/360)/10)+' hours left'
+ // Shows how far an import is until it ends, and gives its result. A proxy may cut off the long request, and the import goes on without it.
+ const watch=async(name,number,started)=>{
+  const bar=el('div'),step=el('p','Starting'),rest=el('small','Estimating the time left…')
+  const draw=p=>{const m=meter(p.percent,100);m.role='progressbar';m.ariaLabel='Import';m.ariaValueNow=String(p.percent);m.ariaValueMin='0';m.ariaValueMax='100';bar.replaceChildren(m);step.textContent=p.step;rest.textContent=p.percent+'% • '+(p.left==null?'Estimating the time left…':lasting(p.left))}
+  draw({percent:0,step:'Starting'})
+  popup('Importing from '+name,step,bar,rest,el('p','You can close this window. The import goes on, and its result appears when it is done.'))
+  let answer,failure
+  started?.then(v=>{answer=v},e=>{failure=e})
+  for(;;){
+   await new Promise(done=>setTimeout(done,answer||failure?0:500))
+   if(answer)return answer
+   let p
+   try{p=await api('import-progress')}catch(e){if(failure)throw failure;continue}
+   if(p.running&&(!started||p.number>number))draw(p)
+   else if(!started||p.number>number){if(p.error)throw Error(p.error);if(p.result)return p.result}
+   else if(failure)throw failure
+  }
+ }
+ const finish=async done=>{
+  await render()
+  const show=()=>popup('Import finished',el('p',done.added+' added, '+done.updated+' updated and '+done.files+' files recognised. TMDB details follow during the next cycles.'),...done.notes.length?[el('h3','Needs your attention'),list(done.notes)]:[],page==='Setup'?actions(button('Continue setup',()=>go('Setup','indexers'),'primary')):'')
+  // Another window that was opened meanwhile is finished first.
+  if($('modal').open&&!$('content').querySelector('[role=progressbar]')){note('Import finished');$('modal').addEventListener('close',show,{once:true})}else show()
  }
  const list=rows=>{const ul=el('ul');ul.append(...rows.map(r=>el('li',r)));return ul}
  // `send` asks the server about one source, with these parameters.
@@ -247,13 +274,14 @@ function importBackup(){
   if(seen.unknown.length)parts.push(el('p','These have no TMDB ID in '+name+'. They are imported, and you choose their TMDB match in the library afterwards:'),list(seen.unknown))
   parts.push(el('p','Settings and titles that are in both are replaced by those of '+name+'. Slayarr makes a backup of itself first.'))
   popup('Import from '+name,...parts,form(seen.roots.map((r,i)=>['root'+i,r.path+' ('+r.titles+')',r.folder,'folder',true]),'Import',async chosen=>{
-   note('Importing…')
-   const done=await send(Object.fromEntries(seen.roots.map((r,i)=>[r.path,chosen['root'+i]])))
-   await render()
-   popup('Import finished',el('p',done.added+' added, '+done.updated+' updated and '+done.files+' files recognised. TMDB details follow during the next cycles.'),...done.notes.length?[el('h3','Needs your attention'),list(done.notes)]:[])
+   const before=await api('import-progress')
+   if(before.running)throw Error('An import is already running. Wait until it is done.')
+   await finish(await watch(name,before.number,send(Object.fromEntries(seen.roots.map((r,i)=>[r.path,chosen['root'+i]])))))
   }))
  }
- const running=form([['address','Address','','url',true,{help:'With its port and URL base, such as http://192.168.1.10:7878'}],['key','API key','','password',true,{help:'In Radarr or Sonarr under Settings, General. It is only used for this import and not saved.'}]],'Connect',d=>choose(params=>api('import-server',{...params,...d}),false))
+ const now=await api('import-progress')
+ if(now.running)return finish(await watch('Radarr or Sonarr',now.number))
+ const running=form([['address','Address',otherAddress,'url',true,{help:'With its port and URL base, such as http://192.168.1.10:7878'}],['key','API key','','password',true,{help:'In Radarr or Sonarr under Settings, General. It is only used for this import and not saved.'}]],'Connect',async d=>{await choose(params=>api('import-server',{...params,...d}),false);otherAddress=d.address.replace(/:(7878|8989)(?=\/|$)/,(all,port)=>port==='7878'?':8989':':7878')})
  const pick=form([['file','Backup file (.zip)','','file',true]],'Next',d=>choose(params=>upload(d.file,params),true))
  popup('Import from Radarr or Sonarr',
   el('h3','From a running installation'),el('p','Nothing is changed there. Radarr and Sonarr keep their saved passwords and keys to themselves, so download clients and indexers that need one are imported switched off until you enter it.'),running,

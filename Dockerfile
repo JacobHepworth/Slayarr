@@ -17,6 +17,6 @@ COPY LICENSE /usr/share/doc/slayarr/LICENSE
 COPY --from=builder /build/target/release/slayarr /usr/local/bin/slayarr
 ENV SLAYARR_BIND=0.0.0.0
 ENV SLAYARR_PORT=7879
-VOLUME ["/app", "/app/media", "/app/inbox"]
+VOLUME ["/app", "/app/media"]
 EXPOSE 7879
 CMD ["slayarr"]

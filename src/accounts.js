@@ -48,7 +48,7 @@ async function ownServers(){const d=await api('plex-servers');return {fields:[['
 // `kept` holds the form of each kind, so that choosing another one loses nothing that was typed.
 async function firstAccount(v,kind=plexAnswer()==='signed'?'plex':'',kept={forms:{}}){
  const code=v.first.code?[['code','Code from the log','','password',true,{help:'It is in the log of Slayarr’s container. The access token of an earlier version works too.'}]]:[]
- const how=el('label','Who administers Slayarr?'),done=d=>api('setup',{...d,kind}).then(entered).then(()=>kind&&go('Media Server'))
+ const how=el('label','Who administers Slayarr?'),done=d=>api('setup',{...d,kind}).then(async v=>{const first=v.setup&&page==='Dashboard';await entered();if(first)go('Setup');else if(kind)go('Media Server')})
  how.append(select([['','A new account'],...Object.entries(serverNames).map(([k,name])=>[k,'My '+name+' account'])],kind,k=>firstAccount(v,k,kept)))
  const intro=[...signInNews?[el('p',signInNews,'warning')]:[],el('p','Create the administrator’s account. From then on, everyone signs in.'),how]
  const other=v.sso?[actions(elsewhere('Sign in with '+v.sso,'/login/sso?rememberMe=true'))]:[]

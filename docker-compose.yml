@@ -40,5 +40,7 @@ services:
     volumes:
       - ./data:/app
       - ./media:/app/media
-      - ./inbox:/app/inbox
+      # The folder in which your download client saves. Use the client's own path on the right, or add a remote path
+      # mapping in Slayarr.
+      - ./downloads:/downloads
 

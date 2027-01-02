@@ -43,8 +43,8 @@ fn keep(db: &Connection, tv: bool, id: i64, folder: &Path) -> Result<()> {
     let root = folders::root_of(db, Path::new("media"), folder)?;
     db.execute("DELETE FROM root_assignment WHERE kind=? AND tmdb=?", params![kind, tmdb])?;
     db.execute(
-        "INSERT INTO root_assignment(kind,tmdb,root) SELECT kind,?2,id FROM managed_roots WHERE kind=?1 AND path=?3",
-        params![kind, tmdb, text(&root)?],
+        "INSERT INTO root_assignment(kind,tmdb,root) SELECT ?1,?2,root FROM (SELECT coalesce((SELECT id FROM managed_roots WHERE kind=?1 AND path=?3),iif(?3=?4,1,NULL)) root) WHERE root IS NOT NULL",
+        params![kind, tmdb, text(&root)?, roots::usual(kind)],
     )?;
     Ok(())
 }
@@ -134,8 +134,9 @@ pub fn edit(db: &mut Connection, app: &str, version: &str, body: &Value) -> Resu
     let root = match body["rootFolderPath"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
         None => None,
         Some(_) => Some(match roots::selected(&tx, kind, body)? {
+            Some(1) => roots::usual(kind).into(),
             Some(id) => tx.query_row("SELECT path FROM managed_roots WHERE id=?", [id], |r| r.get::<_, String>(0))?.into(),
-            None => Path::new("media").join(if tv { "Series" } else { "Movies" }),
+            None => roots::default(&tx, kind)?,
         }),
     };
     let mut moves = vec![];

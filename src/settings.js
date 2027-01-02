@@ -30,6 +30,7 @@ function liveLines(label,lines){
  label.append(...[lines||[]].flat().filter(Boolean).map(x=>{const [text,warn]=Array.isArray(x)?x:[x];return raw(el('small',text,'live'+(warn?' warn':'')))}))
 }
 
+const addRootFolder=()=>popup('Add Root Folder',form([['kind','For','movie',[['movie','Movies'],['series','Series']]],['path','Existing folder under media','media/','folder',true]],'Add',v=>change('register-root',{...v,path:v.path.trim().replace(/\/+$/,'')})))
 // Names of files and folders
 const colonChoices=['Delete','Replace with Dash','Replace with Space Dash','Replace with Space Dash Space','Smart Replace']
 const mediaTokens=[['{MediaInfo Simple}','x264 DTS'],['{MediaInfo Full}','x264 DTS [DE]',1],['{MediaInfo AudioCodec}','DTS'],['{MediaInfo AudioChannels}','5.1'],['{MediaInfo AudioLanguages}','[DE]',1,2],['{MediaInfo AudioLanguagesAll}','[EN]',1],['{MediaInfo SubtitleLanguages}','[EN+DE]',1],['{MediaInfo VideoCodec}','x264'],['{MediaInfo VideoBitDepth}','10'],['{MediaInfo VideoDynamicRange}','HDR'],['{MediaInfo VideoDynamicRangeType}','HLG']]
@@ -141,8 +142,8 @@ async function mediaManagement(gen){
    const count=r.unmappedFolders?.length||0,path=place(r.path)
    return [block('labels',r.accessible?raw(link(path,()=>go('Library Import',path,kind))):raw(el('span',path)),r.accessible?r.isEmpty?badge('Empty','warn'):'':badge('Unavailable','bad')),r.accessible&&r.freeSpace!=null?size(r.freeSpace):'—',
     count?button(count+(count===1?' folder':' folders')+' to import',()=>popup('Unmapped Folders',raw(el('p',path)),...r.unmappedFolders.map(x=>raw(block('dashrow',link(x.name,()=>{$('modal').close();go('Files',place(x.path))})))),actions(button('Import',()=>{$('modal').close();go('Library Import',path,kind)},'primary')))):r.accessible?'Nothing to import':'—',
-    r.id===1?badge('Default'):button('Remove',()=>leave('root folder',path,'unregister-root',{kind,id:r.id},'Its files and titles stay as they are.'))]
+    r.id===1&&list.length===1?badge('Default'):button('Remove',()=>leave('root folder',path,'unregister-root',{kind,id:r.id},'Its files and titles stay as they are.'))]
   })
  })
- $('results').append(actions(button('Add Root Folder',()=>popup('Add Root Folder',form([['kind','For','movie',[['movie','Movies'],['series','Series']]],['path','Existing folder under media','media/','folder',true]],'Add',v=>change('register-root',{...v,path:v.path.trim().replace(/\/+$/,'')}))),'primary'),button('Library Import',()=>go('Library Import')),button('Browse Media',()=>go('Files','media'))))
+ $('results').append(actions(button('Add Root Folder',addRootFolder,'primary'),button('Library Import',()=>go('Library Import')),button('Browse Media',()=>go('Files','media'))))
 }

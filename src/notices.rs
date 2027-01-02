@@ -445,7 +445,7 @@ fn finished(db: &Connection, mids: &[i64], id: Option<i64>, source: &Path) -> Re
         for mid in mids {
             let destination: Option<String> = match id {
                 Some(_) => db.prepare_cached("SELECT path FROM media WHERE id=?")?.query_row([mid], |r| r.get(0))?,
-                None => db.prepare_cached("SELECT destination FROM imported WHERE source=?")?.query_row([import::source_name(Path::new(if source.starts_with("media") { "media" } else { "inbox" }), source)?], |r| r.get(0)).optional()?,
+                None => db.prepare_cached("SELECT destination FROM imported WHERE source=?")?.query_row([import::source_name(if source.starts_with("media") { Path::new("media") } else { files::downloads() }, source)?], |r| r.get(0)).optional()?,
             };
             let Some(path) = destination else { continue };
             let full = json!(absolute(Path::new(&path))?);

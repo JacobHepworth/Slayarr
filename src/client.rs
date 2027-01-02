@@ -779,28 +779,45 @@ fn remove(db: &Connection, client: &str, id: &str, item: &Item) -> Result<()> {
     }
     item.files.iter().try_for_each(|file| delete_data(db, &host, file))
 }
-/// Clients that leave finished files behind have them deleted here, but only from inside inbox.
+/// Whether a folder is not that of one download only: it was mounted into the container, a mapping leads to it, or other
+/// downloads are in it.
+fn shared(db: &Connection, path: &std::path::Path) -> Result<bool> {
+    let old = files::downloads();
+    let here = std::env::current_dir()?.join(path);
+    if path == old || here.components().count() < 3 {
+        return Ok(true);
+    }
+    let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+    // Spaces in a mounted folder are written as \040.
+    let mounted = mounts.lines().filter_map(|line| line.split(' ').nth(1)).any(|at| std::path::Path::new(&at.replace("\\040", " ")).starts_with(&here));
+    let mapped = db
+        .prepare_cached("SELECT local FROM path_mappings")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(mounted
+        || mapped.iter().any(|root| std::path::Path::new(root).starts_with(path))
+        || waiting(db)?.iter().any(|(host, location)| {
+            files::mapped(db, host, location).is_ok_and(|name| {
+                let other = old.join(name);
+                other != path && other.starts_with(path)
+            })
+        }))
+}
+/// Clients that leave finished files behind have them deleted here, but never a shared folder.
 fn delete_data(db: &Connection, host: &str, output: &str) -> Result<()> {
     if output.is_empty() {
         return Ok(());
     }
-    let inbox = std::path::Path::new("inbox");
+    let old = files::downloads();
     let path = match files::mapped(db, host, output) {
-        Ok(relative) => inbox.join(relative),
-        Err(_) => match files::scoped(output) {
-            Ok(path) => path,
-            Err(_) => return Ok(()),
-        },
+        Ok(relative) => old.join(relative),
+        Err(_) => return Ok(()),
     };
-    if path == inbox || !path.starts_with(inbox) || import::safe(&path).is_err() {
+    if path == old || import::safe(&path).is_err() {
         return Ok(());
     }
     // A client that reports its whole download folder must not empty it.
-    let shared = db
-        .prepare_cached("SELECT local FROM path_mappings")?
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if shared.iter().any(|root| std::path::Path::new(root).starts_with(&path)) {
+    if shared(db, &path)? {
         return note(db, &format!("Kept {}, because it is a shared download folder", path.display()));
     }
     let _guard = library::FILE_CHANGES
@@ -1156,7 +1173,7 @@ pub fn unsafe_downloads(db: &Connection) -> Result<()> {
         let mut known = true;
         for place in &places {
             match files::mapped(db, &host, place) {
-                Ok(relative) if !relative.is_empty() => known &= files::names(&std::path::Path::new("inbox").join(relative), &mut names).is_ok(),
+                Ok(relative) if !relative.is_empty() => known &= files::names(&files::downloads().join(relative), &mut names).is_ok(),
                 _ => known = false,
             }
         }
@@ -1204,7 +1221,7 @@ pub fn unsafe_downloads(db: &Connection) -> Result<()> {
 /// Why Sonarr would not import a download that is one file, going by the extensions a person refuses.
 fn refused_alone(db: &Connection, host: &str, location: &str, chosen: &str) -> Result<Option<(i64, String)>> {
     let Ok(relative) = files::mapped(db, host, location) else { return Ok(None) };
-    let path = std::path::Path::new("inbox").join(&relative);
+    let path = files::downloads().join(&relative);
     Ok(if !relative.is_empty() && path.is_file() { suspicious(&[relative], true, chosen).filter(|f| f.0 == files::REJECTED) } else { None })
 }
 /// The same for a file that these episodes wait for.
@@ -1257,27 +1274,44 @@ pub fn film_of(db: &Connection, file: &std::path::Path) -> Result<Option<i64>> {
         .prepare_cached("SELECT min(g.media_id),o.host,o.location FROM outputs o JOIN jobs j ON j.id=o.job JOIN job_media g ON g.job=j.id JOIN media m ON m.id=g.media_id WHERE j.state='Awaiting import' GROUP BY o.job,o.host,o.location HAVING count(*)=1 AND min(m.kind)='movie'")?
         .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut found: Vec<_> = rows.into_iter().filter(|(_, host, location)| inside(db, host, location, file)).map(|(mid, _, _)| mid).collect();
+    // In a folder with other downloads, a file without a telling name can be anything.
+    let own = |host: &str, location: &str| match files::mapped(db, host, location) {
+        Ok(name) => Ok(!shared(db, &files::downloads().join(name))?),
+        Err(_) => Ok::<_, anyhow::Error>(true),
+    };
+    let mut found = vec![];
+    for (mid, host, location) in rows {
+        if inside(db, &host, &location, file) && own(&host, &location)? {
+            found.push(mid);
+        }
+    }
     found.sort_unstable();
     found.dedup();
     Ok(Some(found).filter(|f| f.len() == 1).map(|f| f[0]))
+}
+/// Where the finished downloads that wait for their import are, with the host of their client.
+pub fn waiting(db: &Connection) -> Result<Vec<(String, String)>> {
+    Ok(db
+        .prepare_cached("SELECT DISTINCT o.host,o.location FROM outputs o JOIN jobs j ON j.id=o.job WHERE j.state='Awaiting import' AND o.location<>''")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 /// Whether a finished download still waits for its import.
 pub fn import_waiting(db: &Connection) -> Result<bool> {
     Ok(db.prepare_cached("SELECT 1 FROM transfer_outputs o JOIN jobs j ON j.id=o.job WHERE j.state='Awaiting import'")?.exists([])?)
 }
 /// Whether a file belongs to what a client saved at this place.
-fn inside(db: &Connection, host: &str, location: &str, file: &std::path::Path) -> bool {
-    let inbox = std::path::Path::new("inbox");
+pub fn inside(db: &Connection, host: &str, location: &str, file: &std::path::Path) -> bool {
+    let old = files::downloads();
     match files::mapped(db, host, location) {
-        Ok(relative) => !relative.is_empty() && file.starts_with(inbox.join(relative)),
+        Ok(relative) => file.starts_with(old.join(relative)),
         // Without a mapping only the name of the download can be compared.
         Err(_) => location.rsplit('/').next().filter(|n| !n.is_empty()).is_some_and(|name| {
-            file.strip_prefix(inbox).is_ok_and(|p| p.components().any(|c| c.as_os_str() == name))
+            file.strip_prefix(old).is_ok_and(|p| p.components().any(|c| c.as_os_str() == name))
         }),
     }
 }
-/// What the import did with a video in the inbox.
+/// What the import did with a downloaded video.
 pub enum Outcome {
     Imported,
     /// It may not be imported, for these reasons.
@@ -1289,7 +1323,7 @@ pub enum Outcome {
     /// It should have been imported, but something went wrong.
     Failed(String),
 }
-/// Say in the queue what keeps each finished download waiting. `videos` holds every video of the inbox.
+/// Say in the queue what keeps each finished download waiting. `videos` holds every video that was found.
 pub fn explain(db: &Connection, videos: &std::collections::BTreeMap<String, Outcome>) -> Result<()> {
     let jobs = db
         .prepare_cached("SELECT o.job,o.host,o.location,j.title,EXISTS(SELECT 1 FROM job_media g JOIN media m ON m.id=g.media_id WHERE g.job=o.job AND m.kind='episode') FROM transfer_outputs o JOIN jobs j ON j.id=o.job WHERE j.state='Awaiting import'")?
@@ -1300,14 +1334,14 @@ pub fn explain(db: &Connection, videos: &std::collections::BTreeMap<String, Outc
             .prepare_cached("SELECT location FROM outputs WHERE job=?")?
             .query_map([job], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let own: Vec<_> = videos.iter().filter(|(file, _)| places.iter().any(|p| inside(db, &host, p, &std::path::Path::new("inbox").join(file)))).collect();
+        let own: Vec<_> = videos.iter().filter(|(file, _)| places.iter().any(|p| inside(db, &host, p, &files::downloads().join(file)))).collect();
         let only = |text: String| json!([{"title":title,"messages":[text]}]);
         let (blocked, messages) = match own.as_slice() {
             // Nobody has to help until the result is there.
             all if all.iter().any(|(_, what)| matches!(what, Outcome::Checking)) => (false, only("Images are still being checked".into())),
             [] if location.is_empty() => (false, only("Download doesn't contain intermediate path, Skipping.".into())),
             [] => match files::mapped(db, &host, &location) {
-                Ok(relative) => (false, only(format!("No files found are eligible for import in {}", std::env::current_dir()?.join("inbox").join(relative).display()))),
+                Ok(relative) => (false, only(format!("No files found are eligible for import in {}", std::env::current_dir()?.join(files::downloads()).join(relative).display()))),
                 Err(_) => (false, only(format!("[{location}] is not a valid local path. You may need a Remote Path Mapping."))),
             },
             // Radarr tries a single rejected file again and again. Sonarr leaves it to a person.
@@ -1372,14 +1406,14 @@ pub fn movable(db: &Connection, remote: &str) -> Result<bool> {
     let found = items(db, &client, &[remote.to_owned()])?;
     Ok(found.get(remote).is_some_and(|item| item.removable && item.loose && item.state != State::Downloading) && finished(db, &client, "remove_completed")?)
 }
-/// The folder of its own that a download has in the inbox.
+/// The folder of its own that a download has here.
 pub fn folder(db: &Connection, remote: &str) -> Result<Option<std::path::PathBuf>> {
     let place: Option<(String, String)> = db
         .query_row("SELECT o.host,o.location FROM transfers t JOIN transfer_outputs o ON o.job=t.job WHERE t.remote=? AND NOT EXISTS(SELECT 1 FROM transfer_files f WHERE f.job=o.job) LIMIT 1", [remote], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     let Some((host, location)) = place else { return Ok(None) };
     let relative = files::mapped(db, &host, &location)?;
-    Ok(Some(std::path::Path::new("inbox").join(&relative)).filter(|path| !relative.is_empty() && path.is_dir()))
+    Ok(Some(files::downloads().join(&relative)).filter(|path| !relative.is_empty() && path.is_dir()))
 }
 /// Remember that a file came from the download that is waiting for these titles, so that the client
 /// can let go of it. A file from elsewhere must never cause a download to be deleted.

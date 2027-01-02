@@ -722,12 +722,12 @@ fn rules(db: &Connection, app: &str, kind: &Kind, key: &str) -> Result<()> {
         "vortex" | "tribler" => ensure!(!login.key.is_empty(), "API Key is required"),
         "hole" | "nzbhole" | "pneu" => {
             for name in ["drop", "watch"] {
-                let folder = files::scoped(&get(name)?).map_err(|_| anyhow::anyhow!("Choose folders inside inbox that exist"))?;
-                ensure!(folder.starts_with("inbox"), "Choose folders inside inbox");
+                let folder = files::located(&get(name)?).map_err(|_| anyhow::anyhow!("Choose folders that exist, outside the library"))?;
+                ensure!(!roots::Shelves::load(db)?.near(&folder), "{} is a library folder", folder.display());
             }
-            let folder = files::scoped(&get("watch")?)?;
+            let folder = files::located(&get("watch")?)?;
             // The importer deletes finished downloads, and must never be pointed at everything.
-            ensure!(folder != std::path::Path::new("inbox"), "Choose a watch folder of its own inside inbox");
+            ensure!(folder != files::downloads(), "Choose a watch folder of its own");
             ensure!(kind.key != "hole" || !get("magnet_ending")?.is_empty(), "Magnet file extension must not be empty");
             ensure!(!get("magnet_ending")?.contains(['/', '\\']), "Invalid magnet file extension");
         }

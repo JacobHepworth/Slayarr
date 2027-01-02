@@ -9,16 +9,16 @@ pub(crate) fn safe(p: &Path) -> Result<()> {
     ensure!(!m.file_type().is_symlink(), "Links are excluded");
     Ok(())
 }
-/// The library itself, whose files a person may import as well. Everything else reads the inbox.
+/// The library itself, whose files a person may import as well. Everything else reads downloads.
 fn shelved(base: &Path) -> bool {
     base == Path::new("media")
 }
-/// Which of the two folders a file is in, and its path from there.
+/// Whether a file is in the library or a download, and its path as that is kept.
 fn placed(path: &Path) -> Result<(&'static Path, &str)> {
-    let base = ["inbox", "media"].into_iter().map(Path::new).find(|b| path.starts_with(b)).context("Choose media or inbox")?;
-    Ok((base, path.strip_prefix(base)?.to_str().context("Unsupported filename")?))
+    let base = if path.starts_with("media") { Path::new("media") } else { files::downloads() };
+    Ok((base, path.strip_prefix(base).unwrap_or(path).to_str().context("Unsupported filename")?))
 }
-/// How an import remembers where a file came from: by its path in the inbox.
+/// How an import remembers where a file came from: by its path as a download.
 pub fn source_name(base: &Path, path: &Path) -> Result<String> {
     if shelved(base) {
         return Ok(format!("../{}", path.to_str().context("Invalid path")?));
@@ -52,7 +52,7 @@ fn candidate((db, index): &Reader, base: &Path, p: &Path, rows: &mut Vec<Value>)
         return Ok(());
     }
     // The database can't hold a name that is not Unicode, and a file may go at any time.
-    let (Some(name), Ok(facts)) = (p.strip_prefix(base)?.to_str(), p.metadata()) else {
+    let (Some(name), Ok(facts)) = (p.strip_prefix(base).unwrap_or(p).to_str(), p.metadata()) else {
         return Ok(());
     };
     let stem = p.file_stem().unwrap().to_string_lossy();
@@ -105,20 +105,46 @@ fn candidate((db, index): &Reader, base: &Path, p: &Path, rows: &mut Vec<Value>)
         );
     Ok(())
 }
-/// The library titles that a file in the inbox was matched to.
+/// The library titles that a downloaded file was matched to.
 fn named(kind: &str, title: &str) -> Result<Vec<String>> {
     if kind == "movie" {
         return Ok(vec![title.to_owned()]);
     }
     library::episode_titles(title)
 }
+/// The videos of finished downloads that wait for their import. As upstream, nothing else is imported by itself.
+fn arrivals(db: &Connection) -> Result<Vec<Value>> {
+    let waiting = client::waiting(db)?;
+    let mut rows = vec![];
+    let mut seen = std::collections::HashSet::new();
+    let reader = (db, resolve::Index::load(db)?);
+    let base = files::downloads();
+    for (host, location) in &waiting {
+        if let Ok(name) = files::mapped(db, host, location) {
+            let path = base.join(&name);
+            if seen.insert(path.clone()) && path.exists() {
+                candidates(&reader, base, &path, &mut rows)?;
+            }
+        } else if base.is_dir() && seen.insert(base.into()) {
+            // Without a mapping, an old installation still finds a download by its name.
+            candidates(&reader, base, base, &mut rows)?;
+        }
+    }
+    let mut known = std::collections::HashSet::new();
+    rows.retain(|row| {
+        let Some(file) = row["file"].as_str() else { return false };
+        known.insert(file.to_owned()) && waiting.iter().any(|(host, location)| client::inside(db, host, location, &base.join(file)))
+    });
+    settle(db, base, &mut rows)?;
+    Ok(rows)
+}
 pub fn list(db: &Connection, base: &Path) -> Result<Vec<Value>> {
     folder_rows(db, base, base)
 }
-/// The videos of any folder in the inbox or the library.
+/// The videos of any folder.
 /// Auto Import, which nobody checks file by file, only gets those in folders for titles.
 pub fn listed(db: &Connection, folder: &str, auto: bool) -> Result<Vec<Value>> {
-    let folder = files::scoped(if folder.is_empty() { "inbox" } else { folder })?;
+    let folder = files::located(folder)?;
     ensure!(folder.exists(), "This folder does not exist");
     let base = placed(&folder)?.0;
     let mut rows = folder_rows(db, base, &folder)?;
@@ -146,14 +172,14 @@ fn settle(db: &Connection, base: &Path, rows: &mut [Value]) -> Result<()> {
     Ok(())
 }
 /// The rows of some files only. A name that is not there, or not a video, has none.
-fn file_rows(db: &Connection, base: &Path, files: &[&str]) -> Result<Vec<Value>> {
-    if !shelved(base) {
+fn file_rows(db: &Connection, base: &Path, names: &[&str]) -> Result<Vec<Value>> {
+    if !shelved(base) && base != files::downloads() {
         return list(db, base);
     }
     let reader = (db, resolve::Index::load(db)?);
     let mut rows = vec![];
-    for file in files {
-        if let Ok(path) = files::scoped(&format!("{}/{file}", base.display()))
+    for file in names {
+        if let Ok(path) = files::located(base.join(file).to_str().context("Unsupported filename")?)
             && path.is_file()
         {
             candidate(&reader, base, &path, &mut rows)?;
@@ -162,7 +188,7 @@ fn file_rows(db: &Connection, base: &Path, files: &[&str]) -> Result<Vec<Value>>
     settle(db, base, &mut rows)?;
     Ok(rows)
 }
-/// What is known about an inbox file: its own name first, then the release it was downloaded as,
+/// What is known about a downloaded file: its own name first, then the release it was downloaded as,
 /// then the folder it arrived in.
 struct Origin {
     grade: grade::Grade,
@@ -194,7 +220,7 @@ fn origin(db: &Connection, base: &Path, file: &str, tv: bool, mids: &[i64]) -> R
     for mid in mids.iter().filter(|_| !shelved(base)) {
         let job = db.prepare_cached("SELECT j.id,j.title,coalesce(f.body,''),m.key FROM job_media g JOIN jobs j ON j.id=g.job JOIN media m ON m.id=g.media_id LEFT JOIN release_flags f ON f.job=j.id WHERE g.media_id=? AND j.state='Awaiting import' ORDER BY j.id DESC LIMIT 1")?.query_row([mid],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).optional()?;
         if let Some((job, title, context, key)) = job
-            && (base != Path::new("inbox") || allowed_output(db, &key, &base.join(file))?)
+            && (base != files::downloads() || allowed_output(db, &key, &base.join(file))?)
         {
             let promised = upgrade::job_grade(db, job)?
                 .unwrap_or_else(|| grade::read(title.as_deref().unwrap_or_default(), tv));
@@ -705,7 +731,7 @@ fn skip(db: &Connection, file: &str, reason: &str) -> Result<bool> {
     Ok(new > 0)
 }
 pub fn automatic(db: &mut Connection) -> Result<usize> {
-    process(db, Path::new("inbox"), Path::new("media"))
+    process(db, files::downloads(), Path::new("media"))
 }
 pub fn process(db: &mut Connection, base: &Path, destination: &Path) -> Result<usize> {
     sweep(db, base, destination, None, "link").map(|done| done.len())
@@ -722,10 +748,10 @@ fn method(db: &Connection, mode: &str, download: Option<&str>) -> &'static str {
 }
 /// Delete the folder of a finished download, unless a video or an archive is left in it.
 fn clear(db: &Connection, folder: &Path, tv: bool, mids: &[i64]) -> Result<()> {
-    if folder == Path::new("inbox") || !folder.is_dir() {
+    if folder == files::downloads() || !folder.is_dir() {
         return Ok(());
     }
-    files::scoped(folder.to_str().context("Unsupported filename")?)?;
+    files::located(folder.to_str().context("Unsupported filename")?)?;
     let mut left = vec![folder.to_owned()];
     while let Some(path) = left.pop() {
         for entry in fs::read_dir(path)? {
@@ -761,11 +787,11 @@ pub fn folder(db: &mut Connection, order: &Value, tv: bool) -> Result<(String, b
     if !Path::new(path).exists() {
         return Ok((format!("{path} does not exist"), false));
     }
-    let path = files::scoped(path)?;
-    ensure!(path.starts_with("inbox"), "Choose a folder in inbox");
+    let path = files::located(path)?;
+    ensure!(!roots::Shelves::load(db)?.near(&path), "{} is a library folder", path.display());
     let download = order["downloadClientId"].as_str().map(|id| client::remote(db, id)).transpose()?.flatten();
     let method = method(db, order["mode"].as_str().unwrap_or("auto"), download.as_deref());
-    let done = sweep(db, Path::new("inbox"), Path::new("media"), Some((&path, tv)), method)?;
+    let done = sweep(db, files::downloads(), Path::new("media"), Some((&path, tv)), method)?;
     let n = done.len();
     if method == "move" && n > 0 {
         // A folder is only that of a download when its name says what it holds.
@@ -837,8 +863,8 @@ pub fn chosen(db: &mut Connection, order: &Value) -> Result<(String, bool)> {
     Ok((notes.join(". "), good))
 }
 fn pick(db: &Connection, item: &Value, tv: bool, kind: &str, method: &str) -> Result<Vec<i64>> {
-    let path = files::scoped(item["path"].as_str().context("Provide a path")?)?;
-    ensure!(path.is_file() && files::video(&path), "It is not a video in inbox or media");
+    let path = files::located(item["path"].as_str().context("Provide a path")?)?;
+    ensure!(path.is_file() && files::video(&path), "It is not a video");
     let (base, file) = placed(&path)?;
     let ids: Vec<i64> = if tv {
         serde_json::from_value(item["episodeIds"].clone()).context("Choose its episodes")?
@@ -923,12 +949,16 @@ fn pleasing(db: &Connection, audio: &audio::Rules, base: &Path, row: &Value, com
 fn sweep(db: &mut Connection, base: &Path, destination: &Path, only: Option<(&Path, bool)>, method: &str) -> Result<Vec<Vec<i64>>> {
     use rusqlite::OptionalExtension;
     let mut done = vec![];
-    let mut rows = list(db, base)?;
-    if base == Path::new("inbox") {
+    let mut rows = match only {
+        Some((path, _)) => folder_rows(db, base, path)?,
+        None if base == files::downloads() => arrivals(db)?,
+        None => list(db, base)?,
+    };
+    if base == files::downloads() {
         adopt_names(db, base, &mut rows)?;
     }
-    if let Some((path, tv)) = only {
-        rows.retain(|r| (r["kind"] == "episode") == tv && base.join(r["file"].as_str().unwrap()).starts_with(path));
+    if let Some((_, tv)) = only {
+        rows.retain(|r| (r["kind"] == "episode") == tv);
     }
     let audio = audio::Rules::load(db)?;
     rows.sort_by_cached_key(|r| {
@@ -989,14 +1019,14 @@ fn sweep(db: &mut Connection, base: &Path, destination: &Path, only: Option<(&Pa
         let mut why = vec![];
         for title in titles {
             let key = library::resolved_key(db, &title, row["kind"].as_str().unwrap())?;
-            let found=db.prepare_cached("SELECT m.id,m.target,m.tags FROM media m WHERE key=?1 AND (EXISTS(SELECT 1 FROM job_media g JOIN jobs j ON j.id=g.job WHERE g.media_id=m.id AND j.state='Awaiting import') OR (?2 OR monitored=1) AND (kind='movie' OR (air='' AND NOT EXISTS (SELECT 1 FROM details WHERE media_id=m.id AND provider='tmdb')) OR date(air)<=date('now'))) AND NOT EXISTS(SELECT 1 FROM details d JOIN pending_links l ON l.series=d.series WHERE d.media_id=m.id) AND (NOT EXISTS(SELECT 1 FROM job_media g JOIN jobs j ON j.id=g.job JOIN transfers t ON t.job=j.id WHERE g.media_id=m.id AND j.state='Queued') OR EXISTS(SELECT 1 FROM job_media g JOIN jobs j ON j.id=g.job JOIN outputs o ON o.job=j.id JOIN path_mappings p ON p.host=o.host WHERE g.media_id=m.id AND j.state='Awaiting import'))")?.query_row(params![key,only.is_some()],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?))).optional()?;
+            let found=db.prepare_cached("SELECT m.id,m.target,m.tags FROM media m WHERE key=?1 AND (EXISTS(SELECT 1 FROM job_media g JOIN jobs j ON j.id=g.job WHERE g.media_id=m.id AND j.state='Awaiting import') OR (?2 OR monitored=1) AND (kind='movie' OR (air='' AND NOT EXISTS (SELECT 1 FROM details WHERE media_id=m.id AND provider='tmdb')) OR date(air)<=date('now'))) AND NOT EXISTS(SELECT 1 FROM details d JOIN pending_links l ON l.series=d.series WHERE d.media_id=m.id) AND (NOT EXISTS(SELECT 1 FROM job_media g JOIN jobs j ON j.id=g.job JOIN transfers t ON t.job=j.id WHERE g.media_id=m.id AND j.state='Queued') OR EXISTS(SELECT 1 FROM job_media g JOIN jobs j ON j.id=g.job JOIN outputs o ON o.job=j.id WHERE g.media_id=m.id AND j.state='Awaiting import'))")?.query_row(params![key,only.is_some()],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?))).optional()?;
             mids.extend(found.as_ref().map(|(mid, _, _)| *mid));
             let wanted = match found {
-                Some((mid, _, _)) if base == Path::new("inbox") && unexpected(db, mid, &base.join(file))? => {
+                Some((mid, _, _)) if base == files::downloads() && unexpected(db, mid, &base.join(file))? => {
                     why.push(format!("File parsed as {title}, which was not part of the grabbed release"));
                     false
                 }
-                Some(_) if base == Path::new("inbox") && only.is_none() && foreign(db, &base.join(file))? => {
+                Some((mid, _, _)) if base == files::downloads() && only.is_none() && foreign(db, mid, &base.join(file))? => {
                     why.push("The download was grabbed without a title".to_owned());
                     false
                 }
@@ -1049,7 +1079,7 @@ fn sweep(db: &mut Connection, base: &Path, destination: &Path, only: Option<(&Pa
             if !wanted
                 || imported.contains(&key)
                 || keys.contains(&key)
-                || (base == Path::new("inbox") && only.is_none() && !allowed_output(db, &key, &base.join(file))?)
+                || (base == files::downloads() && only.is_none() && !allowed_output(db, &key, &base.join(file))?)
             {
                 eligible = false;
                 break;
@@ -1123,7 +1153,7 @@ fn sweep(db: &mut Connection, base: &Path, destination: &Path, only: Option<(&Pa
             probe::refresh(db)?;
         }
     }
-    if base == Path::new("inbox") && only.is_none() {
+    if base == files::downloads() && only.is_none() {
         client::explain(db, &outcomes)?;
     }
     Ok(done)
@@ -1145,16 +1175,8 @@ pub fn preview(
         let season = f.get("seasonNumber").filter(|s| !s.is_empty()).map(|s| s.parse()).transpose()?;
         return in_library(db, tv, version, id.parse()?, season);
     }
-    let folder = files::scoped(
-        f.get("folder")
-            .filter(|s| !s.is_empty())
-            .map(String::as_str)
-            .unwrap_or("inbox"),
-    )?;
-    ensure!(
-        folder.is_dir(),
-        "Select a folder in inbox or media"
-    );
+    let folder = f.get("folder").filter(|s| !s.is_empty()).map(|raw| files::located(raw)).transpose()?;
+    ensure!(folder.as_ref().is_none_or(|folder| folder.is_dir()), "This folder does not exist");
     let outputs = download_paths(db, f)?;
     let numeric =
         |name: &str| -> Result<Option<i64>> { Ok(f.get(name).map(|v| v.parse()).transpose()?) };
@@ -1170,7 +1192,7 @@ pub fn preview(
             .filter(|a| a.len() <= 1000)
             .context("Expected up to 1000 items")?
         {
-            let path = files::scoped(item["path"].as_str().context("Provide path")?)?;
+            let path = files::located(item["path"].as_str().context("Provide path")?)?;
             ensure!(
                 path.is_file() && files::video(&path),
                 "Invalid file"
@@ -1187,8 +1209,9 @@ pub fn preview(
     let mut lookup = db.prepare_cached("SELECT id FROM media WHERE key=? AND kind=?")?;
     let mut candidates = std::collections::BTreeMap::new();
     if requests.is_some() {
-        for base in ["inbox", "media"].map(Path::new) {
-            let names: Vec<_> = pending.keys().filter_map(|p: &PathBuf| p.strip_prefix(base).ok()?.to_str()).collect();
+        for base in [files::downloads(), Path::new("media")] {
+            let own = pending.keys().filter_map(|p: &PathBuf| placed(p).ok()).filter(|(at, _)| *at == base);
+            let names: Vec<_> = own.map(|(_, name)| name).collect();
             if !names.is_empty() {
                 for row in file_rows(db, base, &names)? {
                     candidates.insert(base.join(row["file"].as_str().unwrap()), (row, None));
@@ -1196,20 +1219,19 @@ pub fn preview(
             }
         }
     } else if outputs.is_empty() {
-        let base = placed(&folder)?.0;
-        for row in folder_rows(db, base, &folder)? {
+        let Some(folder) = &folder else { return Ok(json!([])) };
+        let base = placed(folder)?.0;
+        for row in folder_rows(db, base, folder)? {
             candidates.insert(base.join(row["file"].as_str().unwrap()), (row, None));
         }
     } else {
-        let base = Path::new("inbox");
+        let base = files::downloads();
         for (download, location) in &outputs {
             let root = location.as_path();
-            let root = if root.starts_with(&folder) {
-                root
-            } else if folder.starts_with(root) {
-                &folder
-            } else {
-                continue;
+            let root = match &folder {
+                Some(folder) if folder.starts_with(root) => folder,
+                Some(folder) if !root.starts_with(folder) => continue,
+                _ => root,
             };
             for row in folder_rows(db, base, root)? {
                 let file = base.join(row["file"].as_str().unwrap());
@@ -1248,7 +1270,7 @@ pub fn preview(
             probe::Reading::Info(info) if probe::enabled(db)? => probe::languages(&info),
             _ => vec![],
         };
-        let mut data = json!({"id":number(&here.join(&path)),"path":here.join(&path),"relativePath":path.strip_prefix(&folder).unwrap_or(Path::new(file)),"name":stem,"folderName":path.parent().and_then(|p|p.file_name()).and_then(|s|s.to_str()).unwrap_or(""),"size":row["bytes"],"languages":languages::list(&spoken),"rejections":[]});
+        let mut data = json!({"id":number(&here.join(&path)),"path":here.join(&path),"relativePath":folder.as_ref().and_then(|folder| path.strip_prefix(folder).ok()).unwrap_or(Path::new(file)),"name":stem,"folderName":path.parent().and_then(|p|p.file_name()).and_then(|s|s.to_str()).unwrap_or(""),"size":row["bytes"],"languages":languages::list(&spoken),"rejections":[]});
         if let Some(download) = download {
             data["downloadId"] = json!(download);
         }
@@ -1553,7 +1575,7 @@ fn in_library(db: &Connection, tv: bool, version: &str, id: i64, season: Option<
 pub fn by_download(db: &Connection, f: &Fields) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     for (id, location) in download_paths(db, f)? {
-        for mut row in folder_rows(db, Path::new("inbox"), &location)? {
+        for mut row in folder_rows(db, files::downloads(), &location)? {
             row["downloadId"] = json!(id);
             out.push(row);
         }
@@ -1589,9 +1611,9 @@ fn download_paths(db: &Connection, f: &Fields) -> Result<Vec<(String, std::path:
                 let relative = files::mapped(db, host, location)?;
                 ensure!(
                     !relative.is_empty(),
-                    "Select a specific download inside inbox"
+                    "This download has no folder of its own"
                 );
-                out.push((id.to_string(), Path::new("inbox").join(relative)));
+                out.push((id.to_string(), files::downloads().join(relative)));
             }
         }
     }
@@ -1599,42 +1621,40 @@ fn download_paths(db: &Connection, f: &Fields) -> Result<Vec<(String, std::path:
 }
 /// Whether a file belongs to a download that was taken for other titles only.
 fn unexpected(db: &Connection, mid: i64, path: &Path) -> Result<bool> {
-    let mut st=db.prepare_cached("SELECT o.host,o.location FROM outputs o JOIN jobs j ON j.id=o.job WHERE j.state='Awaiting import' AND EXISTS(SELECT 1 FROM path_mappings p WHERE p.host=o.host) AND NOT EXISTS(SELECT 1 FROM job_media g WHERE g.job=o.job AND g.media_id=?)")?;
+    // A client may name the folder that several downloads share.
+    if !client::awaited(db, &[mid], path)?.is_empty() {
+        return Ok(false);
+    }
+    let mut st=db.prepare_cached("SELECT o.host,o.location FROM outputs o JOIN jobs j ON j.id=o.job WHERE j.state='Awaiting import' AND NOT EXISTS(SELECT 1 FROM job_media g WHERE g.job=o.job AND g.media_id=?)")?;
     let mut rows = st.query([mid])?;
     while let Some(r) = rows.next()? {
-        if let Ok(relative) = files::mapped(db, &r.get::<_, String>(0)?, &r.get::<_, String>(1)?)
-            && !relative.is_empty()
-            && path.starts_with(Path::new("inbox").join(relative))
-        {
+        if client::inside(db, &r.get::<_, String>(0)?, &r.get::<_, String>(1)?, path) {
             return Ok(true);
         }
     }
     Ok(false)
 }
 /// Whether a file belongs to a download that was taken for no title. A person may still import it.
-fn foreign(db: &Connection, path: &Path) -> Result<bool> {
-    let mut st = db.prepare_cached("SELECT o.host,o.location FROM outputs o WHERE EXISTS(SELECT 1 FROM path_mappings p WHERE p.host=o.host) AND NOT EXISTS(SELECT 1 FROM job_media g WHERE g.job=o.job)")?;
+fn foreign(db: &Connection, mid: i64, path: &Path) -> Result<bool> {
+    if !client::awaited(db, &[mid], path)?.is_empty() {
+        return Ok(false);
+    }
+    let mut st = db.prepare_cached("SELECT o.host,o.location FROM outputs o WHERE NOT EXISTS(SELECT 1 FROM job_media g WHERE g.job=o.job)")?;
     let mut rows = st.query([])?;
     while let Some(r) = rows.next()? {
-        if let Ok(relative) = files::mapped(db, &r.get::<_, String>(0)?, &r.get::<_, String>(1)?)
-            && !relative.is_empty()
-            && path.starts_with(Path::new("inbox").join(relative))
-        {
+        if client::inside(db, &r.get::<_, String>(0)?, &r.get::<_, String>(1)?, path) {
             return Ok(true);
         }
     }
     Ok(false)
 }
 fn allowed_output(db: &Connection, key: &str, path: &Path) -> Result<bool> {
-    let mut st=db.prepare_cached("SELECT o.host,o.location FROM media m JOIN job_media g ON g.media_id=m.id JOIN jobs j ON j.id=g.job JOIN outputs o ON o.job=j.id WHERE m.key=? AND j.state='Awaiting import' AND EXISTS(SELECT 1 FROM path_mappings p WHERE p.host=o.host)")?;
+    let mut st=db.prepare_cached("SELECT o.host,o.location FROM media m JOIN job_media g ON g.media_id=m.id JOIN jobs j ON j.id=g.job JOIN outputs o ON o.job=j.id WHERE m.key=? AND j.state='Awaiting import'")?;
     let mut rows = st.query([key])?;
     let mut restricted = false;
     while let Some(r) = rows.next()? {
         restricted = true;
-        if let Ok(relative) = files::mapped(db, &r.get::<_, String>(0)?, &r.get::<_, String>(1)?)
-            && !relative.is_empty()
-            && path.starts_with(Path::new("inbox").join(relative))
-        {
+        if client::inside(db, &r.get::<_, String>(0)?, &r.get::<_, String>(1)?, path) {
             return Ok(true);
         }
     }
@@ -1651,7 +1671,7 @@ fn append_companions(src: &Path, dest: &Path, entries: &mut Vec<ImportPair>) -> 
         .file_stem()
         .and_then(|s| s.to_str())
         .context("Invalid destination")?;
-    for item in fs::read_dir(src.parent().context("Missing inbox")?)? {
+    for item in fs::read_dir(src.parent().context("Missing folder")?)? {
         let entry = item?;
         if !entry.file_type()?.is_file() {
             continue;
@@ -1809,8 +1829,8 @@ fn write_entries(
             src.is_file() && (replaced(dst) || !dst.try_exists()?),
             "Invalid source or existing destination"
         );
-        if base == Path::new("inbox") || shelved(base) {
-            files::scoped(src.to_str().context("Invalid path")?)?;
+        if base == files::downloads() || shelved(base) {
+            files::located(src.to_str().context("Invalid path")?)?;
         }
         if copy {
             required = required
@@ -1835,7 +1855,7 @@ fn write_entries(
     let mut recycled = Vec::new();
     let mut copied = false;
     let result = (|| -> Result<()> {
-        if base == Path::new("inbox") || shelved(base) {
+        if base == files::downloads() || shelved(base) {
             files::scoped(folder.to_str().context("Invalid destination")?)?;
         }
         // Copying can take minutes. Finish it before taking the database write lock.

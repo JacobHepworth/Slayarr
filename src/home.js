@@ -35,6 +35,7 @@ async function dashboard(gen){
  main.append(tiles)
  const strip=block('healthstrip',badge(d.scheduled?'Schedule enabled':'Schedule off',d.scheduled?'good':''),link(d.active+' active indexers',()=>go('Indexers')),link(d.keys?d.linked+' TMDB titles':'Configure TMDB',()=>go('Metadata Source')),link(d.dispatch?'Auto-send enabled':'Manual dispatch',()=>go('Settings')),el('small',d.last?'Last scheduled run '+when(d.last):'No scheduled runs yet'))
  main.append(strip)
+ if(d.setup)main.append(block('banner',el('span','Slayarr isn’t set up completely yet. '),link('Continue setup',()=>go('Setup')),' • ',link('Hide',()=>api('finish-setup').then(render))))
  if(d.legacy)main.append(block('banner',el('span',d.legacy+' existing series need a TMDB link. '),link('Review series',()=>openLibrary('series'))))
  const grid=block('dashboardgrid')
  grid.append(

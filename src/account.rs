@@ -478,7 +478,8 @@ pub fn process(db: &Connection, route: &str, fields: &Fields, access: Access, co
         }
         "setup" => {
             let id = first(db, fields, cookies, access, who)?;
-            Ok((json!({"authenticated":true,"portal":false}), Some(enter(db, id, remembered(fields), https)?)))
+            let setup = catalog::option(db, "setup")? == "open";
+            Ok((json!({"authenticated":true,"portal":false,"setup":setup}), Some(enter(db, id, remembered(fields), https)?)))
         }
         "plex-servers" => Ok((household::own_servers(cookies)?, None)),
         "connect-media-server" => Ok((household::connect(db, fields, cookies, access)?, None)),

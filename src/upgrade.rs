@@ -174,7 +174,7 @@ pub fn unused(db: &Connection) -> Result<bool> {
 pub fn begin(db: &Connection) -> Result<()> {
     db.execute_batch(
         "UPDATE settings SET enabled=1;
-INSERT OR IGNORE INTO options(name,value) VALUES('dispatch','1'),('auto','1'),('metadata','1'),('send_limit','0'),('accounts','new');",
+INSERT OR IGNORE INTO options(name,value) VALUES('dispatch','1'),('auto','1'),('metadata','1'),('send_limit','0'),('accounts','new'),('setup','open');",
     )?;
     Ok(())
 }

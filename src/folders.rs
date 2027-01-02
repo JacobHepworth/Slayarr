@@ -254,6 +254,14 @@ fn stored(db: &Connection, sql: &str, by: &dyn rusqlite::ToSql, base: &Path) -> 
         .map(PathBuf::from)
         .filter(|p| p.starts_with(base)))
 }
+/// The root a title goes to: the chosen one, or the default of its library.
+fn home_root(db: &Connection, base: &Path, mid: Option<i64>, series: Option<&str>) -> Result<PathBuf> {
+    if let Some(root) = roots::destination(db, base, mid, series)? {
+        return Ok(root);
+    }
+    let kind = if series.is_some() { "series" } else { "movie" };
+    Ok(if base == Path::new("media") { roots::default(db, kind)? } else { base.join(if series.is_some() { "Series" } else { "Movies" }) })
+}
 const FILM: &str = "SELECT folder FROM films WHERE media_id=?";
 const SERIES: &str = "SELECT path FROM series_folders WHERE series=?";
 /// Where a film lives: its own folder, the one its file is already alone in, or a new one.
@@ -275,7 +283,7 @@ pub fn film(db: &Connection, base: &Path, mid: Option<i64>, title: &str) -> Resu
             }
         }
     }
-    let root = roots::destination(db, base, mid, None)?.unwrap_or_else(|| base.join("Movies"));
+    let root = home_root(db, base, mid, None)?;
     Ok(root.join(new_film(db, mid, title)?))
 }
 pub fn series(db: &Connection, base: &Path, name: &str) -> Result<PathBuf> {
@@ -304,7 +312,7 @@ pub fn series(db: &Connection, base: &Path, name: &str) -> Result<PathBuf> {
             }
         }
     }
-    let root = roots::destination(db, base, None, Some(name))?.unwrap_or_else(|| base.join("Series"));
+    let root = home_root(db, base, None, Some(name))?;
     Ok(root.join(new_series(db, name)?))
 }
 pub fn seasons(db: &Connection, name: &str) -> Result<bool> {
@@ -533,8 +541,7 @@ impl Homes {
                     let Ok(name) = new_film(db, Some(mid), &title) else {
                         continue;
                     };
-                    roots::destination(db, base, Some(mid), None)?
-                        .unwrap_or_else(|| base.join("Movies"))
+                    home_root(db, base, Some(mid), None)?
                         .join(name)
                 }
             };
@@ -550,8 +557,7 @@ impl Homes {
                     let Ok(folder) = new_series(db, &name) else {
                         continue;
                     };
-                    roots::destination(db, base, None, Some(&name))?
-                        .unwrap_or_else(|| base.join("Series"))
+                    home_root(db, base, None, Some(&name))?
                         .join(folder)
                 }
             };

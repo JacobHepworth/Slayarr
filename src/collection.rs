@@ -445,8 +445,8 @@ pub fn ui(db: &mut Connection, path: &str, f: &Fields) -> Result<Value> {
 }
 
 /// The whole path of a collection's root folder. Without one, films go to the usual folder.
-fn whole(root: &str) -> Result<std::path::PathBuf> {
-    Ok(std::env::current_dir()?.join(if root.is_empty() { "media/Movies" } else { root }))
+fn whole(db: &Connection, root: &str) -> Result<std::path::PathBuf> {
+    Ok(std::env::current_dir()?.join(if root.is_empty() { roots::default(db, "movie")? } else { root.into() }))
 }
 pub fn movie_collections(db: &Connection, filter: Option<i64>) -> Result<Value> {
     let mut q = db.prepare_cached(
@@ -466,7 +466,7 @@ pub fn movie_collections(db: &Connection, filter: Option<i64>) -> Result<Value> 
         let text = |n: usize| -> rusqlite::Result<Value> { Ok(json!(r.get::<_, Option<String>>(n)?)) };
         let root = r.get::<_, String>(8)?;
         let (movies, missing) = films.collection(id)?;
-        let mut row = json!({"id":id,"tmdbId":id,"title":title,"sortTitle":titles::sort_title(&title),"overview":text(5)?,"monitored":r.get::<_,bool>(2)?,"qualityProfileId":r.get::<_,i64>(3)?,"minimumAvailability":r.get::<_,String>(4)?,"searchOnAdd":r.get::<_,bool>(9)?,"rootFolderPath":whole(&root)?,"tags":tags::read(&r.get::<_,String>(10)?),"images":titles::images("radarr",None,&text(6)?,&text(7)?),"movies":movies,"missingMovies":missing});
+        let mut row = json!({"id":id,"tmdbId":id,"title":title,"sortTitle":titles::sort_title(&title),"overview":text(5)?,"monitored":r.get::<_,bool>(2)?,"qualityProfileId":r.get::<_,i64>(3)?,"minimumAvailability":r.get::<_,String>(4)?,"searchOnAdd":r.get::<_,bool>(9)?,"rootFolderPath":whole(db, &root)?,"tags":tags::read(&r.get::<_,String>(10)?),"images":titles::images("radarr",None,&text(6)?,&text(7)?),"movies":movies,"missingMovies":missing});
         titles::prune(&mut row);
         out.push(row);
     }
@@ -519,7 +519,7 @@ pub fn update_collections(db: &mut Connection, tail: &[&str], v: &Value) -> Resu
         quality::known(&tx, target)?;
         tx.prepare_cached("INSERT INTO import_lists(name,source,remote,target,enabled) VALUES(?,'collection',?,?,?) ON CONFLICT(source,remote) DO UPDATE SET target=excluded.target,enabled=excluded.enabled,page=1,due=0")?.execute(params![row["title"].as_str(),id,target,enabled])?;
         roots::selected(&tx, "movie", row)?;
-        row["rootFolderPath"] = json!(whole(row["rootFolderPath"].as_str().unwrap_or_default())?);
+        row["rootFolderPath"] = json!(whole(&tx, row["rootFolderPath"].as_str().unwrap_or_default())?);
         let search = row["searchOnAdd"].as_bool().context("Invalid search choice")?;
         let chosen = tags::chosen(&tx, &row["tags"])?;
         tx.prepare_cached("INSERT OR REPLACE INTO collection_choices(tmdb,root,search,tags) VALUES(?,?,?,?)")?

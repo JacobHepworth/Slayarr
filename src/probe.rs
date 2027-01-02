@@ -349,11 +349,11 @@ pub fn languages(info: &Value) -> Vec<i64> {
 /// Read library files whose details are still unknown. A large library is spread over several scans.
 pub fn refresh(db: &Connection) -> Result<()> {
     db.execute("DELETE FROM media_info WHERE path LIKE 'media/%' AND NOT EXISTS(SELECT 1 FROM media WHERE media.path=media_info.path)",[])?;
-    let inbox = db
-        .prepare("SELECT path FROM media_info WHERE path LIKE 'inbox/%'")?
+    let downloads = db
+        .prepare("SELECT path FROM media_info WHERE path NOT LIKE 'media/%'")?
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for path in inbox.iter().filter(|p| !Path::new(p).exists()) {
+    for path in downloads.iter().filter(|p| !Path::new(p).exists()) {
         db.execute("DELETE FROM media_info WHERE path=?", [path])?;
     }
     if !enabled(db)? || !available() {

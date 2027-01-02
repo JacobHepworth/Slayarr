@@ -12,7 +12,7 @@ pub struct App {
     files: &'static [&'static str],
     /// The number of its database. Older versions keep some settings in other tables.
     pub oldest: i64,
-    titles: &'static str,
+    pub titles: &'static str,
     folder: &'static str,
     pub exclusions: (&'static str, &'static str, &'static str),
 }
@@ -222,19 +222,41 @@ fn look(backup: &Source) -> Result<Value> {
 }
 /// `f` names the folder in Slayarr for each root folder of the backup. With "look" nothing is changed.
 pub fn run(db: &mut Connection, bytes: &[u8], f: &Fields) -> Result<Value> {
-    take(db, Source::Backup(Backup::open(bytes)?), f)
+    let backup = Source::Backup(Backup::open(bytes)?);
+    if f.contains_key("look") {
+        return look(&backup);
+    }
+    headway::follow(|| {
+        let app = backup.app();
+        let count = |table: &str| Ok::<_, anyhow::Error>(backup.rows(table)?.len() as f64);
+        headway::expect(headway::SETTINGS + count(app.titles)? * weight(app) + (count("History")? + count("Blocklist")?) * headway::PAST);
+        take(db, backup, f)
+    })
 }
 /// The same with a running server. `f` also has its address and key, which are not kept.
 pub fn server(db: &mut Connection, f: &Fields) -> Result<Value> {
     let get = |k: &str| f.get(k).map_or("", String::as_str);
-    let (app, tables) = originals::fetch(get("address"), get("key"), !f.contains_key("look"))?;
-    take(db, Source::Server(app, tables), f)
+    let fetch = |whole| originals::fetch(get("address"), get("key"), whole).map(|(app, tables)| Source::Server(app, tables));
+    if f.contains_key("look") {
+        return look(&fetch(false)?);
+    }
+    headway::follow(|| take(db, fetch(true)?, f))
+}
+/// Keeps how an indexer or download client was switched on that waits for its password or key, for the page that asks for it.
+fn remember(db: &Connection, app: &App, resource: &str, name: &str, used: &[&str]) -> Result<()> {
+    let kind = if app.tv { "series" } else { "movie" };
+    let mut all: Vec<Value> = serde_json::from_str(&catalog::option(db, "import_waiting")?).unwrap_or_default();
+    all.retain(|w| !(w["list"] == resource && w["kind"] == kind && word(w, "name").eq_ignore_ascii_case(name)));
+    all.push(json!({"list":resource,"kind":kind,"name":name,"on":used}));
+    db.execute("INSERT OR REPLACE INTO options(name,value) VALUES('import_waiting',?)", [Value::Array(all).to_string()])?;
+    Ok(())
+}
+/// How much work one title is.
+pub fn weight(app: &App) -> f64 {
+    if app.tv { headway::SHOW } else { headway::FILM }
 }
 fn take(db: &mut Connection, backup: Source, f: &Fields) -> Result<Value> {
     let app = backup.app();
-    if f.contains_key("look") {
-        return look(&backup);
-    }
     let known = known_roots(&backup)?;
     let mut roots = HashMap::new();
     for root in roots_in(&backup, &known)?.into_keys() {
@@ -247,12 +269,18 @@ fn take(db: &mut Connection, backup: Source, f: &Fields) -> Result<Value> {
         ensure!(folder.starts_with("media") && folder.is_dir(), "There is no folder {chosen}. Choose a folder inside media");
         roots.insert(root, plain(&folder.to_string_lossy()));
     }
+    headway::step("Making a backup of Slayarr");
     maintenance::snapshot(db, "before-restore")?;
+    headway::step("Importing settings");
     let mut work = Work { app, backup, known, roots, notes: vec![], tags: HashMap::new(), formats: HashMap::new(), profiles: HashMap::new(), clients: HashMap::new(), indexers: HashMap::new(), mids: HashMap::new() };
     work.settings(db)?;
+    headway::advance(headway::SETTINGS);
     let done = if app.tv { work.shows(db)? } else { work.films(db)? };
+    headway::step("Importing rules");
     work.rules(db)?;
+    headway::step("Importing history");
     work.past(db)?;
+    headway::step("Finishing");
     commands::insert(db, if app.tv { "RescanSeries" } else { "RescanMovie" }, "normal", None)?;
     db.execute("INSERT INTO events(note) VALUES(?)", [format!("Imported from {}: {} titles added, {} updated", app.name, done[0], done[1])])?;
     Ok(json!({"app":app.key,"added":done[0],"updated":done[1],"files":done[2],"notes":work.notes}))
@@ -446,8 +474,8 @@ impl Work {
         folders.dedup();
         for folder in folders {
             let path = std::env::current_dir()?.join(&folder);
-            // It fails for one that is not registered yet.
-            if roots::selected(db, if self.app.tv { "series" } else { "movie" }, &json!({"rootFolderPath":path.to_string_lossy()})).is_err()
+            // It fails or finds nothing for one that is not registered yet.
+            if !roots::selected(db, if self.app.tv { "series" } else { "movie" }, &json!({"rootFolderPath":path.to_string_lossy()})).is_ok_and(|id| id.is_some_and(|id| id != 1))
                 && let Err(e) = send(db, self.app, "rootfolder", None, json!({"path":folder}))
             {
                 self.note("Root folder", &folder, e);
@@ -578,6 +606,7 @@ impl Work {
         let strip = |body: &mut Value| _ = body["fields"].as_array_mut().map(|all| all.retain(|f| f["value"] != originals::MASK));
         let switches: &[&str] = if resource == "indexer" { &["enableRss", "enableAutomaticSearch", "enableInteractiveSearch"] } else { &["enable"] };
         let where_ = if resource == "indexer" { "Indexers" } else { "Download Clients" };
+        let used: Vec<&str> = switches.iter().copied().filter(|s| on(&body, s)).collect();
         let wanted = format!("{} does not give away the password or key of {name}. Enter it under Settings, {where_} and enable it there", self.app.name);
         let all = read(db, self.app, resource)?;
         let find = |name: &str| all.as_array().into_iter().flatten().find(|r| word(r, "name").eq_ignore_ascii_case(name));
@@ -613,6 +642,9 @@ impl Work {
                 }
                 let id = send(db, self.app, resource, known["id"].as_i64(), body)?;
                 if lacking {
+                    if !switches.iter().any(|s| on(known, s)) {
+                        remember(db, self.app, resource, word(known, "name"), &used)?;
+                    }
                     self.notes.push(wanted);
                 }
                 return Ok(id);
@@ -628,8 +660,10 @@ impl Work {
                 body[*switch] = json!(false);
             }
         }
+        let kept = word(&body, "name").to_owned();
         let id = send(db, self.app, resource, None, body)?;
         if !hidden.is_empty() {
+            remember(db, self.app, resource, &kept, &used)?;
             self.notes.push(wanted);
         }
         Ok(id)
@@ -643,6 +677,7 @@ impl Work {
         }
         // Looking for files can be slow, so it happens before anything is locked.
         let mut plans = vec![];
+        headway::step("Looking for the files");
         for row in self.backup.rows("Movies")? {
             let id = row["id"].as_i64().unwrap_or(0);
             let Some(info) = row["movieMetadataId"].as_i64().and_then(|n| about.get(&n)) else { continue };
@@ -661,7 +696,10 @@ impl Work {
         }
         let mut done = [0; 3];
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        for (id, row, info, file) in plans {
+        let all = plans.len();
+        for (n, (id, row, info, file)) in plans.into_iter().enumerate() {
+            headway::step(format!("Importing films: {} of {all}", n + 1));
+            headway::advance(headway::FILM);
             tx.execute_batch("SAVEPOINT film")?;
             match self.film(&tx, &row, info, file.as_ref()) {
                 Ok((mid, new, kept)) => {
@@ -747,6 +785,7 @@ impl Work {
         }
         // Looking for files can be slow, so it happens before anything is locked.
         let mut plans = vec![];
+        headway::step("Looking for the files");
         for row in self.backup.rows("Series")? {
             let id = row["id"].as_i64().unwrap_or(0);
             let (mut found, mut lost) = (HashMap::new(), 0);
@@ -766,7 +805,10 @@ impl Work {
         }
         let mut done = [0; 3];
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        for (row, episodes, found) in plans {
+        let all = plans.len();
+        for (n, (row, episodes, found)) in plans.into_iter().enumerate() {
+            headway::step(format!("Importing series: {} of {all}", n + 1));
+            headway::advance(headway::SHOW);
             tx.execute_batch("SAVEPOINT show")?;
             match self.show(&tx, &row, &episodes, &found) {
                 Ok((mids, new)) => {
@@ -1017,6 +1059,7 @@ impl Work {
         let app = self.app;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for row in self.backup.rows("Blocklist")? {
+            headway::advance(headway::PAST);
             let given = row["episodeIds"].as_array().into_iter().flatten().chain(row.get("movieId"));
             let mids: Vec<i64> = given.filter_map(|n| self.mids.get(&n.as_i64()?).copied()).collect();
             let Some(mid) = mids.first() else { continue };
@@ -1038,6 +1081,7 @@ impl Work {
             tx.execute("INSERT OR REPLACE INTO transfer_state(job,message) VALUES(?,?)", params![job, word(&row, "message")])?;
         }
         for row in self.backup.rows("History")? {
+            headway::advance(headway::PAST);
             let state = match (row["eventType"].as_i64(), app.tv) {
                 (Some(1), _) => "Sent",
                 (Some(3), _) | (Some(2), true) => "Imported",

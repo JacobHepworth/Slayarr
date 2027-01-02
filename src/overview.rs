@@ -20,6 +20,7 @@ pub fn dashboard(db: &Connection) -> Result<Value> {
 'active',(SELECT count(*) FROM providers WHERE enabled=1),
 'linked',(SELECT linked FROM tmdb_totals WHERE id=1),
 'legacy',(SELECT count(*) FROM pending_links),
+'setup',EXISTS(SELECT 1 FROM options WHERE name='setup' AND value='open'),
 'keys',EXISTS(SELECT 1 FROM options WHERE name='tmdb' AND value<>''),
 'scheduled',enabled,'last',CASE WHEN last_run>0 THEN datetime(last_run,'unixepoch') END,
 'dispatch',EXISTS(SELECT 1 FROM options WHERE name='dispatch' AND value='1'),

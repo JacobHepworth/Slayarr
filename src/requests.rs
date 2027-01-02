@@ -918,36 +918,28 @@ fn defaults(db: &Connection, kind: &str) -> Result<(i64, Option<i64>)> {
 /// usual folder if it exists, or else to the first of the person's own that is not for anime.
 pub fn place(db: &Connection, kind: &str) -> Result<(i64, Option<(i64, String)>)> {
     let (profile, root) = defaults(db, kind)?;
-    let roots = roots(db, kind)?;
+    let all = roots(db, kind)?;
     let own = match root {
-        Some(id) => roots.iter().find(|(n, _)| *n == id),
-        None if kind == "anime" => match roots.iter().find(|(_, path)| anime::named(path)) {
+        Some(id) => all.iter().find(|(n, _)| *n == id),
+        None if kind == "anime" => match all.iter().find(|(_, path)| anime::named(path)) {
             Some(own) => Some(own),
             None => return Ok((profile, place(db, "series")?.1)),
         },
         None => {
-            let mut other = roots.iter().filter(|(id, path)| *id != 1 && !anime::named(path));
-            let usual = Path::new(if kind == "movie" { "media/Movies" } else { "media/Series" }).is_dir();
-            match other.clone().find(|(_, path)| named(path, kind)) {
+            let mut other = all.iter().filter(|(id, path)| *id != 1 && !anime::named(path));
+            let usual = all.iter().find(|(_, path)| path == roots::usual(kind) && Path::new(path).is_dir());
+            match other.clone().find(|(_, path)| roots::named(path, kind)) {
                 Some(own) => Some(own),
-                None if usual => roots.first(),
-                None => other.next().or(roots.first()),
+                None if usual.is_some() => usual,
+                None => other.next().or(all.first()),
             }
         }
     };
     Ok((profile, own.cloned()))
 }
-/// Whether a root folder has a usual name for films or for series.
-fn named(path: &str, kind: &str) -> bool {
-    let names: &[&str] = if kind == "movie" { &["movies", "movie", "films", "film"] } else { &["series", "tv", "tv series", "tv shows", "tvshows", "shows"] };
-    path.rsplit(['/', '\\']).next().is_some_and(|name| names.iter().any(|n| name.eq_ignore_ascii_case(n)))
-}
 fn roots(db: &Connection, kind: &str) -> Result<Vec<(i64, String)>> {
     let kind = if kind == "anime" { "series" } else { kind };
-    Ok(db
-        .prepare_cached("SELECT id,path FROM managed_roots WHERE kind IN('shared',?) ORDER BY id")?
-        .query_map([kind], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?)
+    roots::of(db, kind)
 }
 fn send(db: &mut Connection, method: Method, url: &str, body: &Value) -> Result<Value> {
     Ok(integration::write(db, &method, url, body.to_string().as_bytes())?.0)

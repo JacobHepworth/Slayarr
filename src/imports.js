@@ -1,4 +1,4 @@
-// Manual Import, for files of the inbox and the library, and Library Import, for whole folders.
+// Manual Import, for files of downloads and the library, and Library Import, for whole folders.
 const asPath=text=>{const n=el('span',text);n.dataset.raw='';return n}
 const codeOf=title=>title.match(/S\d+(?:E\d+)+$/i)?.[0].toUpperCase()||''
 const seriesOf=title=>codeOf(title)?title.slice(0,-codeOf(title).length).trim():''
@@ -16,22 +16,22 @@ function partControls(shown,total){
  $('paging').append(el('small',(listSkip+1)+'–'+(listSkip+shown)+' / '+total))
  if(listSkip+shown<total)$('paging').append(button('Next',move(listSkip+PART)))
 }
-const importWays=base=>[['mode','Import method',base==='media'?'move':'link',base==='media'?[['move','Move to the folder of the title'],['link','Hard link'],['copy','Independent copy']]:[['link','Hard link'],['copy','Independent copy'],['move','Move out of the inbox']]],['extras','Related files','0',[['0','Video only'],['1','Include matching subtitles, artwork and metadata']]]]
-const importNote=base=>base==='media'?'Files that are already in the folder of their title stay there.':'The original file stays in the inbox unless you move it.'
-async function inbox(gen){
- const place=q.replace(/^\/app\//,''),isFolder=/^(?:media|inbox)(?:\/|$)/.test(place),download=q&&!isFolder?q:''
- const folder=isFolder?place.replace(/\/+$/,''):'inbox',base=folder.split('/')[0],shelf=base==='media'
+const importWays=base=>[['mode','Import method',base==='media'?'move':'link',base==='media'?[['move','Move to the folder of the title'],['link','Hard link'],['copy','Independent copy']]:[['link','Hard link'],['copy','Independent copy'],['move','Move to the folder of the title']]],['extras','Related files','0',[['0','Video only'],['1','Include matching subtitles, artwork and metadata']]]]
+const importNote=base=>base==='media'?'Files that are already in the folder of their title stay there.':'The original file stays where it is unless you move it.'
+async function manualImport(gen){
+ const place=q.replace(/^\/app\//,''),isFolder=/^(?:\/|(?:media|inbox)(?:\/|$))/.test(place),download=q&&!isFolder?q:''
+ const folder=isFolder?place.replace(/\/+$/,''):'',base=/^media(\/|$)/.test(folder)?'media':'',shelf=base==='media'
  tool('Refresh','Refresh',render)
- if(location.hash.includes('kind=auto')){
-  const [found,...roots]=await Promise.all([api('inbox',download?{downloadId:download}:{folder,auto:1}),api('managed-roots',{kind:'movie'}),api('managed-roots',{kind:'series'})]);if(gen!==seq)return
+ if(q&&location.hash.includes('kind=auto')){
+  const [found,...roots]=await Promise.all([api('importable',download?{downloadId:download}:{folder,auto:1}),api('managed-roots',{kind:'movie'}),api('managed-roots',{kind:'series'})]);if(gen!==seq)return
   const rows=found.filter(r=>!r.done)
-  if(rows.length){$('tools').replaceChildren();return autoImport(gen,{rows,base,folder:download||folder,tops:new Set(['inbox','media','media/Movies','media/Series',...roots.flat().map(r=>r.path.replace(/^.*?(?=media(?:\/|$))/,''))])})}
+  if(rows.length){$('tools').replaceChildren();return autoImport(gen,{rows,base,folder:download||folder,tops:new Set([folder,'inbox','media','media/Movies','media/Series',...roots.flat().map(r=>r.path.replace(/^.*?(?=media(?:\/|$))/,''))])})}
   if(shelf)note('Auto Import looks for new videos in your root folders only. Register a folder in Library Import to include it.')
  }
- if(!shelf)tool('Import','Import Eligible',()=>change('automatic'))
- tool('Library','Library Import',()=>go('Library Import'));tool('Search','Locate Remote File',()=>locateRemote());tool('View','Files',()=>go('Files',folder+'/'))
+ tool('Import','Import Finished Downloads',()=>change('automatic'))
+ tool('Library','Library Import',()=>go('Library Import'));tool('Search','Locate Remote File',()=>locateRemote());tool('View','Files',()=>go('Files',folder?folder+'/':'/'))
  const choose=el('form','','bar'),input=el('input'),chosen=()=>input.value.trim().replace(/^\/app\//,'').replace(/\/+$/,'')
- input.value=download?'':folder+'/';input.ariaLabel=input.placeholder='Folder'
+ input.value=folder?folder+'/':'';input.ariaLabel=input.placeholder='Folder'
  // Both apps look through the folder and take what each is sure of.
  const quick=button('Move Automatically',async()=>{
   const path=chosen(),failed=[];if(!path)throw Error('Choose a folder')
@@ -40,9 +40,10 @@ async function inbox(gen){
   await render();if(failed.length>1)throw Error([...new Set(failed)].join('. '));note('Imported what could be identified')
  })
  const open=path=>{usedFolder(path);return go('Manual Import',path)}
- choose.append(input,suggestFolders(input),el('button','Interactive Import','primary'),quick,button('Auto Import',()=>{startNow=true;return go('Manual Import',download&&!chosen()?download:chosen(),'auto')}),link('Inbox',()=>go('Manual Import')),link('Media',()=>go('Manual Import','media')))
+ choose.append(input,suggestFolders(input),el('button','Interactive Import','primary'),quick,button('Auto Import',()=>{startNow=true;return go('Manual Import',download&&!chosen()?download:chosen(),'auto')}),link('Media',()=>go('Manual Import','media')))
  choose.onsubmit=e=>{e.preventDefault();run(()=>{if(!chosen())throw Error('Choose a folder');return open(chosen())})}
- $('panel').append(el('p','Interactive Import lists the files of a folder, and you say what each one is. Move Automatically imports what can be identified for certain from the inbox. Auto Import finds the closest movie or series for every new file.'),choose,keptFolders(open))
+ $('panel').append(el('p','Interactive Import lists the files of a folder, and you say what each one is. Move Automatically imports what can be identified for certain. Auto Import finds the closest movie or series for every new file.'),choose,keptFolders(open))
+ if(!q)return
  const list=fileChooser('',{query:download?{downloadIds:download}:{folder},modes:true,filters:!download,done:async text=>{await render();note(text)}})
  $('results').append(asPath(download||folder),list.body);await list.load()
 }
@@ -81,7 +82,7 @@ async function libraryImport(gen){
   send:x=>api('import-folder',{kind,path:x.f.path,id:x.id,...x.values()}),
   async finish(done){
    const left=[]
-   for(const x of done){const rows=(await api('inbox',{folder:x.f.path})).filter(r=>!r.done);if(rows.length)left.push([x.f.name,rows.length===1?'1 file':rows.length+' files',button('Manual Import',()=>go('Manual Import',x.f.path))])}
+   for(const x of done){const rows=(await api('importable',{folder:x.f.path})).filter(r=>!r.done);if(rows.length)left.push([x.f.name,rows.length===1?'1 file':rows.length+' files',button('Manual Import',()=>go('Manual Import',x.f.path))])}
    return left
   }
  })
@@ -274,7 +275,7 @@ async function matchList(gen,{lines,settings=[],lasting=()=>'',noun,send,finish,
 async function autoImport(gen,{rows,base,folder,tops}){
  const plain=s=>s.toLowerCase().replace(/[^\p{L}\p{N}]/gu,''),units=new Map(),dirs=new Map()
  for(const i of rows){
-  let dir=upOf(base+'/'+i.file)
+  let dir=upOf(i.file[0]==='/'?i.file:(base||'inbox')+'/'+i.file)
   if(!tops.has(dir)&&SEASONS.test(dir.split('/').pop())&&!tops.has(upOf(dir)))dir=upOf(dir)
   const name=seriesOf(i.title),key=codeOf(i.title)?'series '+(plain(name)||dir):'movie '+i.file
   if(!units.has(key))units.set(key,{kind:codeOf(i.title)?'series':'movie',items:[],dirs:new Set(),names:new Set([name||i.title])})

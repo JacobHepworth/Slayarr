@@ -9,9 +9,9 @@ pub fn run(db: &mut Connection, path: &str, f: &Fields) -> Result<Value> {
     // Where the files of a manual import are.
     let base = || -> Result<&'static Path> {
         Ok(match get("base") {
-            "" | "inbox" => Path::new("inbox"),
+            "" => files::downloads(),
             "media" => Path::new("media"),
-            _ => bail!("Choose media or inbox"),
+            _ => bail!("Unknown folder"),
         })
     };
     let msg = match path {
@@ -366,8 +366,8 @@ pub fn run(db: &mut Connection, path: &str, f: &Fields) -> Result<Value> {
             "Updated {} episodes",
             catalog::group(db, title, get("season"), get("action"))?
         ),
-        "inbox" if f.contains_key("downloadId") => return Ok(json!(import::by_download(db, f)?)),
-        "inbox" => return Ok(json!(import::listed(db, get("folder"), get("auto") == "1")?)),
+        "importable" if f.contains_key("downloadId") => return Ok(json!(import::by_download(db, f)?)),
+        "importable" => return Ok(json!(import::listed(db, get("folder"), get("auto") == "1")?)),
         "import" => {
             let m = import::manual(
                 db,
@@ -414,6 +414,11 @@ pub fn run(db: &mut Connection, path: &str, f: &Fields) -> Result<Value> {
             )?;
             return Ok(json!({"message":"Client removed"}));
         }
+        // A new installation offers its setup until then.
+        "finish-setup" => {
+            db.execute("INSERT OR REPLACE INTO options(name,value) VALUES('setup','done')", [])?;
+            "Setup finished".into()
+        }
         "pause-tmdb" => {
             ensure!(matches!(get("pause"), "1" | "0"), "Invalid pause setting");
             let pause = get("pause") == "1";
@@ -431,6 +436,7 @@ pub fn run(db: &mut Connection, path: &str, f: &Fields) -> Result<Value> {
         "options" => {
             let mut all =
                 json!({"tmdbPaused":outbound::tmdb_paused().unwrap_or(true),"tmdbWait":outbound::remaining().unwrap_or(-1),"clients":clients::list(db,false,"")?,"qb":option(db,"qb")?,"nzb":option(db,"nzb")?,"sab":option(db,"sab")?,"aria":option(db,"aria")?,"tmdb":!option(db,"tmdb")?.is_empty(),"auto":option(db,"auto")?=="1","api_write":option(db,"api_write")?=="1","api_key":!option(db,"api_key")?.is_empty(),"interval":option(db,"interval")?,"dispatch":option(db,"dispatch")?=="1","metadata":option(db,"metadata")?=="1","xem":scene::on(db)?,"id_search":indexer::by_id(db)?,"more_pages":indexer::by_page(db)?,"episode_search":option(db,"episode_search")?=="1","definition_source":option(db,"definition_source")?,"definition_updates":option(db,"definition_updates")?=="1","xemPaused":outbound::xem_paused().unwrap_or(true),"xemWait":outbound::xem_wait().unwrap_or(-1),"send_limit":option(db,"send_limit")?,"block_files":watch::blocking(db)?,"blocked_files":watch::blocked(db)?,"hung_hours":watch::hours(db)?,"backlog":option(db,"backlog")?,"backup_days":option(db,"backup_days")?,"image_check":nudity::on(db)?,"image_share":nudity::share(db)?,"image_model":nudity::installed(),"screen_check":screens::on(db)?,"protected":account::guarded(db)?});
+            all["import_waiting"] = serde_json::from_str(&option(db, "import_waiting")?).unwrap_or_else(|_| json!([]));
             audio::describe(db, &mut all)?;
             return Ok(all);
         }

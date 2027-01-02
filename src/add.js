@@ -68,9 +68,10 @@ async function tagNumbers(kind,text){
 }
 // The folders that new titles can go to, and a way to register another.
 async function rootChoices(kind){
- const roots=(await api('managed-roots',{kind})).filter(r=>r.accessible),first=roots.find(r=>r.id===1),home=first?.path||''
+ const roots=(await api('managed-roots',{kind})).filter(r=>r.accessible)
  // The way the page writes a folder that an API gives as a whole path.
- const short=path=>path===home?'media/'+(kind==='movie'?'Movies':'Series'):home&&path.startsWith(home+'/')?'media'+path.slice(home.length):path
+ // The whole media folder once stood for the usual one.
+ const local=path=>path.replace(/\/$/,'').replace(/^.*?\/(?=media(?:\/|$))/,''),short=path=>local(path)==='media'&&roots.length?local(roots[0].path):local(path)
  return Object.assign(roots.map(r=>[short(r.path),short(r.path)+(r.freeSpace?' • '+size(r.freeSpace)+' free':'')]),{short})
 }
 function newRoot(field,kind){
@@ -97,7 +98,7 @@ async function addTitle(kind,x,done=()=>{},{name='add-'+kind,usual}={}){
  const typed=lastChoices(name).tags??'',keys=['monitor','minimum','seasons','search','missing','cutoff',...movie?['root','target','tags']:[]]
  // Anime and other series each remember a folder, profile and tags of their own, so one never goes where the other does.
  const known=()=>x.seriesType&&x.seriesType!=='standard'?x.seriesType:'',lastType=lastChoices(name).type,store=type=>type==='anime'?name+'-anime':name
- const folderOf=type=>{const own=places[type==='anime'?type:'series'],path=own.roots.find(r=>r[0]===own.folder)?.[1];return path==='media'?'media/Series':path}
+ const folderOf=type=>{const own=places[type==='anime'?type:'series'],path=own.roots.find(r=>r[0]===own.folder)?.[1];return path}
  const usualFor=type=>{
   const other=type==='anime'?'series':'anime',first=roots.some(r=>r[0]===folderOf(type))?folderOf(type):roots[0]?.[0]
   let folder=lastOf(store(type),'root',roots,first)

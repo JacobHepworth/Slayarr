@@ -55,7 +55,7 @@ Slayarr aims to behave like Radarr for films and like Sonarr for series. Where t
 **Files**
 - Removing a title keeps its files unless you ask otherwise. A removed file is renamed in place, so that it can be restored.
 - After an import script fails, the old file is put back.
-- Blackhole folders have to be under `inbox`.
+- Only downloads that Slayarr sent are imported by themselves. Radarr and Sonarr also take others in their category.
 - Every film and episode is marked as standard or abnormal, by whether its name follows your naming format.
 
 **Additions, which you can ignore**

@@ -39,6 +39,7 @@ fn ask(address: &str, key: &str, path: &str) -> Result<Option<Value>> {
     let request = Request::get(format!("{address}/api/{path}")).header("Accept", "application/json").header("X-Api-Key", key);
     // A library can be large, and the person typed this key just now.
     let reply = request.personal().seconds(300).most(512 << 20).send()?;
+    headway::advance(headway::REQUEST);
     match reply.status {
         404 => Ok(None),
         401 | 403 => bail!("The API key was refused. It is under Settings, General in Radarr and Sonarr"),
@@ -54,6 +55,9 @@ pub fn fetch(address: &str, key: &str, whole: bool) -> Result<(&'static App, Tab
     let (address, key) = (address.trim().trim_end_matches('/'), key.trim());
     ensure!(valid(address) && address.starts_with("http"), "Use an address that starts with http:// or https://");
     ensure!(!key.is_empty(), "Enter the API key. It is under Settings, General in Radarr and Sonarr");
+    // What every import asks for. The rest is known later.
+    headway::expect(28.0 * headway::REQUEST + headway::SETTINGS);
+    headway::step("Connecting");
     // Somebody is trying this address now, perhaps after starting the server.
     outbound::settings_saved(address)?;
     let status = match ask(address, key, "v3/system/status") {
@@ -63,12 +67,24 @@ pub fn fetch(address: &str, key: &str, whole: bool) -> Result<(&'static App, Tab
     let status = status.context("There is no Radarr or Sonarr at this address. Is its URL base missing?")?;
     let app = [&RADARR, &SONARR].into_iter().find(|a| status["appName"] == a.name).context("This is not Radarr or Sonarr. Check the address")?;
     ensure!(status["migrationVersion"].as_i64().is_some_and(|n| n >= app.oldest), "This is an old {0}. Update {0} and try again", app.name);
+    headway::step(format!("Reading titles from {}", app.name));
     let server = Server { app, address, key };
     let mut out = Tables::new();
     out.insert("RootFolders", server.list("rootfolder")?);
-    if app.tv { server.shows(&mut out, whole)? } else { server.films(&mut out, whole)? }
+    if app.tv {
+        out.insert("Series", server.list("series")?);
+    } else {
+        server.films(&mut out, whole)?;
+    }
     if whole {
+        let titles = out.get(app.titles).map_or(0, Vec::len) as f64;
+        headway::expect(titles * (migrate::weight(app) + if app.tv { headway::REQUEST } else { 0.0 }));
+        // First what shows how much there is.
+        headway::step(format!("Reading history and settings from {}", app.name));
         server.rest(&mut out)?;
+        if app.tv {
+            server.episodes(&mut out)?;
+        }
     }
     Ok((app, out))
 }
@@ -86,6 +102,11 @@ impl Server<'_> {
             let Some(mut data) = self.ask(&format!("v3/{name}?page={page}&pageSize={PAGE}&sortKey=date&sortDirection=ascending"))? else { break };
             let more = rows(Some(data["records"].take()))?;
             let last = more.is_empty();
+            if page == 1 {
+                let all = data["totalRecords"].as_u64().unwrap_or(0) as f64;
+                let size = more.len().max(1) as f64;
+                headway::expect(all * headway::PAST + ((all / size).ceil() - 1.0).max(0.0) * headway::REQUEST);
+            }
             out.extend(more);
             if last || out.len() as u64 >= data["totalRecords"].as_u64().unwrap_or(0) {
                 break;
@@ -111,6 +132,7 @@ impl Server<'_> {
             }
         }
         if whole {
+            headway::expect(without.len().div_ceil(100) as f64 * headway::REQUEST);
             for some in without.chunks(100) {
                 files.extend(self.list(&format!("moviefile?{}", some.join("&")))?);
             }
@@ -118,10 +140,11 @@ impl Server<'_> {
         out.extend([("Movies", films), ("MovieMetadata", about), ("MovieFiles", files)]);
         Ok(())
     }
-    fn shows(&self, out: &mut Tables, whole: bool) -> Result<()> {
-        let series = self.list("series")?;
+    fn episodes(&self, out: &mut Tables) -> Result<()> {
         let (mut episodes, mut files) = (vec![], vec![]);
-        for show in series.iter().filter(|_| whole) {
+        let series = out.get("Series").map_or(&[][..], Vec::as_slice);
+        for (n, show) in series.iter().enumerate() {
+            headway::step(format!("Reading episodes: {} of {} series", n + 1, series.len()));
             let mut known = std::collections::HashSet::new();
             let mut missing = false;
             for mut episode in self.list(&format!("episode?seriesId={}&includeEpisodeFile=true", show["id"]))? {
@@ -135,11 +158,12 @@ impl Server<'_> {
                 episodes.push(episode);
             }
             if missing {
+                headway::expect(headway::REQUEST);
                 let all = self.list(&format!("episodefile?seriesId={}", show["id"]))?;
                 files.extend(all.into_iter().filter(|f| f["id"].as_i64().is_some_and(|id| known.insert(id))));
             }
         }
-        out.extend([("Series", series), ("Episodes", episodes), ("EpisodeFiles", files)]);
+        out.extend([("Episodes", episodes), ("EpisodeFiles", files)]);
         Ok(())
     }
     fn rest(&self, out: &mut Tables) -> Result<()> {

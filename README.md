@@ -68,7 +68,7 @@ From nothing to a working library:
 3. [Enter a TMDB key](#3-enter-a-tmdb-key)
 4. [Bring your library](#4-bring-your-library), from Radarr and Sonarr, from folders, or title by title
 5. [Connect a download client](#5-connect-a-download-client)
-6. [Add indexers](#6-add-indexers), with definition files if you need them
+6. [Add indexers](#6-add-indexers) if you want them, with definition files if you need them
 7. [Connect the rest](#7-connect-the-rest): media server, notifications and other apps
 
 Slayarr is a tool for organising media. It comes without any content. What you connect to it, and your right to use it, are up to you.
@@ -88,17 +88,19 @@ Slayarr sees three folders. They are created beside `docker-compose.yml`:
 | --- | --- | --- |
 | `data` | `/app` | The database and backups. Keep it private: it holds your keys in plain text |
 | `media` | `/app/media` | Your library |
-| `inbox` | `/app/inbox` | Finished downloads |
+| `downloads` | `/downloads` | Finished downloads |
 
-**If you already have media or a download folder,** open `docker-compose.yml` before the first start and change the left side of the lines under `volumes`. Every library folder has to end up inside `/app/media`, and the folder of finished downloads at `/app/inbox`. For example:
+**If you already have media or a download folder,** open `docker-compose.yml` before the first start and change the left side of the lines under `volumes`. Every library folder has to end up inside `/app/media`. For the folder of finished downloads, use the same path on the right side as your download client does, such as `/downloads`. For example:
 
 ```
     volumes:
       - ./data:/app
       - /srv/films:/app/media/Movies
       - /srv/series:/app/media/Series
-      - /srv/downloads:/app/inbox
+      - /srv/downloads:/downloads
 ```
+
+Films go to `media/Movies` and series to `media/Series`. If your folders have other names, add them under **Settings → Media Management → Add Root Folder**. An installation that still has `/app/inbox` in this file can keep it.
 
 On a NAS, you may also want to set `user` in that file to the user and group that own these folders. Then start it:
 
@@ -115,6 +117,8 @@ This downloads the published image. To compile it yourself instead, which takes 
 1. Open `http://<this computer>:7879`.
 2. Slayarr asks for a code that only its log has: `docker compose logs slayarr`. This keeps others on your network from creating the first account.
 3. Choose a name and password.
+
+After that, newer versions than 0.1.2 open **Setup**, which leads you through the steps below: TMDB key, folders, import, indexers and download clients. The import and indexers are optional, and you can skip any other step for now. Until you finish, the dashboard links back to it. Later it is under **System → Setup**.
 
 To reach Slayarr from outside your home, read [Networking](docs/networking.md) first.
 
@@ -148,9 +152,9 @@ Slayarr takes over titles, files, quality profiles, custom formats, tags, rules,
 3. **From the running program:** enter its address, such as `http://192.168.1.10:7878` for Radarr or `http://192.168.1.10:8989` for Sonarr, with the URL base if it has one. Don't use `localhost`, which means Slayarr's own container. The API key is under **Settings → General** in Radarr and Sonarr. Slayarr only reads there, and doesn't save the key.
 
    **From a backup:** choose the file.
-4. Choose the Slayarr folder that belongs to each root folder, such as `media/Movies` for `/movies`, and choose **Import**. A large series library takes some minutes, because Slayarr asks for the episodes of each series in turn.
+4. Choose the Slayarr folder that belongs to each root folder, such as `media/Movies` for `/movies`, and choose **Import**. A large series library takes some minutes, because Slayarr asks for the episodes of each series in turn. Newer versions than 0.1.2 show a progress bar with the time left. You can close that window, and the import goes on.
 5. Read the list at the end. It names everything that needs your attention, such as files that weren't found, or a series without a TMDB ID.
-6. After an import from the running program, enter the missing passwords and keys under **Settings → Download Clients** and **Settings → Indexers**, and switch those entries on. They stay off until then.
+6. After an import from the running program, enter the missing passwords and keys under **Settings → Download Clients** and **Settings → Indexers**, and switch those entries on. They stay off until then. In **Setup**, the next steps show what was imported, mark what needs a password or key, and have the rest filled in.
 7. Do the same for the other program.
 
 Notifications, import lists and accounts are not taken over. Slayarr makes a backup of itself before each import, and you can import again later: titles that are already there are updated.
@@ -168,16 +172,18 @@ Use **Add Movie** and **Add Series**.
 ### 5. Connect a download client
 
 1. Open **Settings → Download Clients**, add yours and enter its address and sign-in. qBittorrent takes a username and password, or from 5.2 an API key. Saving tests the connection.
-2. Let the client save finished downloads in the folder that Slayarr sees as `/app/inbox`.
-3. If the client has another name for that folder, add a **Remote Path Mapping** on the same page:
+2. Make sure that Slayarr sees the folder in which the client saves, under the path that the client uses. As in Radarr and Sonarr, Slayarr reads each finished download there, and leaves other files alone. You can import those with **Manual Import**.
+3. If the client has another name for that folder than Slayarr, add a **Remote Path Mapping** on the same page:
 
    | Field | Example |
    | --- | --- |
    | Host | `192.168.1.10`, exactly as in the settings of the client |
    | Remote Path | `/downloads`, the folder as the client names it |
-   | Local Path | `inbox` |
+   | Local Path | `/data/downloads`, the same folder as Slayarr sees it |
 
 ### 6. Add indexers
+
+This step is optional. Without indexers, Slayarr manages your library and imports what you choose, but doesn't look for releases.
 
 Open **Settings → Indexers → Add Indexer**. Each indexer serves films and series, and you choose for each library what it is used for.
 
@@ -206,7 +212,8 @@ From here on, Slayarr works by itself: it reads the indexers every 30 minutes, s
 | The address of Radarr or Sonarr leads somewhere else | Add its URL base, such as `http://192.168.1.10:7878/radarr` |
 | The API key was refused | Copy it again from **Settings → General** of that program. Radarr and Sonarr have different keys |
 | No titles or posters | Use **Test TMDB** under **Settings → Metadata Source** |
-| Downloads finish but aren't imported | The client's folder doesn't lead to `inbox`. Add or correct the remote path mapping |
+| Downloads finish but aren't imported | Slayarr doesn't see the folder that the client names. Add it under `volumes`, or add or correct the remote path mapping. **Queue** shows the reason for each download |
+| Something you added to the client yourself isn't imported | Slayarr only follows downloads that it sent. Use **Manual Import** |
 | Anything else | **System** lists problems, and `docker compose logs slayarr` shows the log |
 
 ## How it compares

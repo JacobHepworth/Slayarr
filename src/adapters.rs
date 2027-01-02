@@ -208,7 +208,7 @@ impl Client {
                 }
             }
             // As a folder of Slayarr's own, it is given in full.
-            "hole" | "nzbhole" => std::env::current_dir()?.join(files::scoped(self.text("watch"))?).to_string_lossy().into_owned(),
+            "hole" | "nzbhole" => std::env::current_dir()?.join(files::located(self.text("watch"))?).to_string_lossy().into_owned(),
             _ => String::new(),
         };
         Ok(Some(folder).filter(|s| !s.is_empty()))
@@ -1523,7 +1523,7 @@ impl Client {
 
     fn hole_test(&self) -> Result<()> {
         for name in ["drop", "watch"] {
-            let folder = files::scoped(self.text(name))?;
+            let folder = files::located(self.text(name))?;
             ensure!(folder.is_dir(), "The folder {} does not exist", folder.display());
             let probe = folder.join(format!(".slayarr-{}.tmp", now()));
             std::fs::write(&probe, "").and_then(|()| std::fs::remove_file(&probe)).with_context(|| format!("Can't write to the folder {}", folder.display()))?;
@@ -1531,7 +1531,7 @@ impl Client {
         Ok(())
     }
     fn hole_add(&self, order: &Order) -> Result<String> {
-        let folder = files::scoped(self.text("drop"))?;
+        let folder = files::located(self.text("drop"))?;
         let (ending, data, inner) = match order.payload {
             torrent::Payload::Magnet(link) => {
                 if !self.on("magnets") {
@@ -1551,14 +1551,14 @@ impl Client {
             // Kodi plays this link, and its add-on then downloads what the NZB file names.
             let nzb = std::env::current_dir()?.join(&folder).join(format!("{}.{ending}", order.name));
             let link = format!("plugin://plugin.program.pneumatic/?mode=strm&type=add_file&nzb={}&nzbname={}", nzb.display(), order.name);
-            write_whole(&files::scoped(self.text("watch"))?, &format!("{}.strm", order.name), link.as_bytes())?;
+            write_whole(&files::located(self.text("watch"))?, &format!("{}.strm", order.name), link.as_bytes())?;
         }
         // The release is found again by these names.
         Ok(format!("{}|{}", order.name, client::file_name(&inner)))
     }
     fn hole_items(&self, ids: &[String]) -> Result<Found> {
         static SEEN: LazyLock<Mutex<HashMap<String, (Instant, Vec<(String, u64)>)>>> = LazyLock::new(Default::default);
-        let watch = files::scoped(self.text("watch"))?;
+        let watch = files::located(self.text("watch"))?;
         if self.kind == "pneu" {
             let mut out = Found::new();
             for id in ids {

@@ -358,8 +358,8 @@ pub fn auto(db: &mut Connection, source: &impl tmdb::Source, base: &Path, f: &Fi
     let media = base == Path::new("media");
     let mut stale = vec![];
     for item in &files {
-        let path = files::scoped(&format!("{}/{}", base.display(), item["file"].as_str().context("Provide a file")?))?;
-        ensure!(path.starts_with(base) && path.is_file(), "File not in {}", base.display());
+        let path = files::located(base.join(item["file"].as_str().context("Provide a file")?).to_str().context("Unsupported filename")?)?;
+        ensure!(path.starts_with("media") == media && path.is_file(), "This file does not exist");
         if media {
             stale.push(text(&path)?.to_owned());
         }

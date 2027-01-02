@@ -119,6 +119,31 @@ pub(crate) fn component(part: &str) -> Result<()> {
     );
     Ok(())
 }
+/// Names of downloaded files are kept from this folder on, and those anywhere else in full. It used to be
+/// the only place for downloads, and older installations may still have it.
+const OLD_DOWNLOADS: &str = "inbox";
+pub fn downloads() -> &'static Path {
+    Path::new(OLD_DOWNLOADS)
+}
+/// A file or folder that a download client or a person may name: in the library, or anywhere in the container that
+/// neither the system nor Slayarr's own data is in.
+pub fn located(raw: &str) -> Result<PathBuf> {
+    let (path, cwd) = (Path::new(raw), std::env::current_dir()?);
+    if !path.is_absolute() || path.starts_with(&cwd) {
+        return scoped(raw);
+    }
+    let mut out = PathBuf::from("/");
+    for part in path.components().skip(1) {
+        let Component::Normal(name) = part else { bail!("Only child paths are allowed") };
+        component(name.to_str().context("Unsupported filename")?)?;
+        out.push(name);
+        import::safe(&out)?;
+    }
+    let first = out.components().nth(1).context("Choose a folder below /")?;
+    const CLOSED: [&str; 12] = ["bin", "boot", "dev", "etc", "lib", "lib64", "proc", "root", "run", "sbin", "sys", "usr"];
+    ensure!(!CLOSED.iter().any(|name| first.as_os_str() == *name) && !cwd.starts_with(&out), "{} is a system folder", out.display());
+    Ok(out)
+}
 pub fn scoped(raw: &str) -> Result<PathBuf> {
     let request = Path::new(raw);
     let cwd = std::env::current_dir()?;
@@ -133,8 +158,8 @@ pub fn scoped(raw: &str) -> Result<PathBuf> {
     let first = parts.next().context("Missing folder")?;
     ensure!(
         first == Component::Normal("media".as_ref())
-            || first == Component::Normal("inbox".as_ref()),
-        "Choose media or inbox"
+            || first == Component::Normal(OLD_DOWNLOADS.as_ref()),
+        "Choose a folder inside media"
     );
     let mut p = PathBuf::from(first.as_os_str());
     import::safe(&p)?;
@@ -374,11 +399,9 @@ pub fn save_mapping(
             "Duplicate drive mapping"
         );
     }
-    let folder = scoped(local)?;
-    ensure!(
-        folder.starts_with("inbox") && folder.is_dir(),
-        "Select a folder in inbox"
-    );
+    let folder = located(local).map_err(|_| anyhow::anyhow!("{local} does not exist here, or can't be used for downloads"))?;
+    ensure!(folder.is_dir(), "{} does not exist", folder.display());
+    ensure!(!roots::Shelves::load(db)?.near(&folder), "{} is a library folder. Choose the folder of finished downloads", folder.display());
     let local = display(&folder);
     let id = if let Some(id) = id {
         ensure!(
@@ -403,14 +426,15 @@ pub fn mapped(db: &Connection, host: &str, path: &str) -> Result<String> {
     let result:Option<(String,String)>=db.query_row("SELECT remote,local FROM path_mappings WHERE host=?1 COLLATE NOCASE AND (remote=?2 OR remote||'/'=substr(?2,1,length(remote)+1) OR (substr(?2,2,2)=':/' AND (remote=?2 COLLATE NOCASE OR remote||'/'=substr(?2,1,length(remote)+1) COLLATE NOCASE))) ORDER BY length(remote) DESC,remote=?2 DESC,id LIMIT 1",params![host.trim(),remote],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
     let Some((prefix, local)) = result else {
         // A client that sees the files under the same path as Slayarr needs no mapping.
-        return match scoped(path.trim()) {
-            Ok(own) if path.trim().starts_with('/') && own.starts_with("inbox") => Ok(own.strip_prefix("inbox")?.to_string_lossy().into_owned()),
-            _ => bail!("No mapping matches this host and path"),
+        let own = path.trim();
+        ensure!(own.starts_with('/'), "No mapping matches this host and path");
+        return match located(own) {
+            Ok(own) => arrived(db, &own),
+            Err(_) => bail!("No mapping matches this host and path"),
         };
     };
     let normalized = path.trim().replace('\\', "/");
-    let mut dest = scoped(&local)?;
-    ensure!(dest.starts_with("inbox"), "Invalid mapping");
+    let mut dest = located(&local)?;
     for part in normalized[prefix.len()..]
         .split('/')
         .filter(|v| !v.is_empty())
@@ -419,5 +443,13 @@ pub fn mapped(db: &Connection, host: &str, path: &str) -> Result<String> {
         dest.push(part);
         import::safe(&dest)?;
     }
-    Ok(dest.strip_prefix("inbox")?.to_string_lossy().to_string())
+    arrived(db, &dest)
+}
+/// The name of a finished download here. What is in a library folder belongs to the library.
+fn arrived(db: &Connection, path: &Path) -> Result<String> {
+    if let Ok(name) = path.strip_prefix(OLD_DOWNLOADS) {
+        return Ok(name.to_string_lossy().into_owned());
+    }
+    ensure!(!roots::Shelves::load(db)?.near(path), "{} is a library folder", path.display());
+    Ok(std::env::current_dir()?.join(path).to_string_lossy().into_owned())
 }

@@ -172,10 +172,11 @@ fn select(db: &Connection, video: &Video) -> Result<Vec<(PathBuf, PathBuf)>> {
     if wanted.is_empty() {
         return Ok(vec![]);
     }
-    let folder = src.parent().context("Missing inbox")?;
+    let folder = src.parent().context("Missing folder")?;
     // Subfolders are only searched in the folder of a release.
     let release = folder
-        .strip_prefix(base)?
+        .strip_prefix(base)
+        .unwrap_or(folder)
         .iter()
         .any(|part| subject(&part.to_string_lossy(), tv).is_some());
     let mut files = vec![];
