@@ -44,7 +44,7 @@ function signIn(v={}){
  if(v.server?.kind==='plex'){const a=el('a','Sign in with Plex');a.href=BASE+'/login/plex?rememberMe=true';other.push(a)}
  if(v.sso){const a=el('a','Sign in with '+v.sso);a.href=BASE+'/login/sso?rememberMe=true';other.push(a)}
  const full=el('a','Administrator sign-in');full.href=BASE+'/login';other.push(full)
- popup('Sign in to Slayarr',...v.server&&v.server.kind!=='plex'?[el('p','Your Jellyfin account works here.')]:[],form([['username','Username','text',true],['password','Password','password',true],['rememberMe','Remember me',[['true','For a week after each visit'],['','Until the browser closes']]]],'Sign in',async d=>{await send('login',d);$('modal').close();await start()}),block('actions',...other))
+ popup('Sign in to Slayarr',...v.server&&v.server.kind!=='plex'?[el('p','Your Jellyfin account works here.')]:[],form([['username','Username','text',true],['password','Password','password',true],['rememberMe','Remember me',[['true','Until you log out'],['','Until the browser closes']]]],'Sign in',async d=>{await send('login',d);$('modal').close();await start()}),block('actions',...other))
 }
 
 let resume=0,queue=Promise.resolve()
@@ -219,7 +219,7 @@ function better(t){
  popup('Better quality for '+t.title,form([['profile','Quality',[['','Let the administrator choose'],...me.profiles.map(p=>[p.id,p.name])]],noteField],'Send',d=>sent({action:'upgrade',kind:t.kind,id:t.id,...d})))
 }
 function password(){
- popup('Change password',form([['current','Current password','password',true],['password','New password (at least 15 characters)','password',true],['again','Repeat the new password','password',true]],'Change password',async d=>{
+ popup('Change password',form([['current','Current password','password',true],['password','New password','password',true],['again','Repeat the new password','password',true]],'Change password',async d=>{
   if(d.password!==d.again)throw Error('Passwords must match')
   const v=await ask('password',{current:d.current,password:d.password});$('modal').close();note(v.message)
  }))

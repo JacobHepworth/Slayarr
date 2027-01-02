@@ -1,6 +1,6 @@
 // Signing in, the first account, forgotten passwords, and accounts that come from a media server.
 const serverNames={jellyfin:'Jellyfin',plex:'Plex'}
-const remember=['rememberMe','Remember me','true',[['true','For a week after each visit'],['','Until the browser closes']]]
+const remember=['rememberMe','Remember me','true',[['true','Until you log out'],['','Until the browser closes']]]
 const newPassword=(name,label)=>[name,label,'','password',true]
 const plexAnswer=()=>new URLSearchParams(location.search).get('plex')
 function elsewhere(text,path){const a=el('a',text,'button');a.href=BASE+path;return a}
@@ -37,7 +37,7 @@ function unlock(v){
 // As in Sonarr, the code goes to the log, which only the owner can read.
 async function forgotPassword(){
  await api('reset-password/request')
- popup('Set a new password',el('p','The log of Slayarr’s container now has a code that works once, within 15 minutes. A name that nobody has yet creates a new administrator.'),form([['username','Username','','text',true],['token','Code from the log','','text',true],newPassword('password','New password (at least 15 characters)'),newPassword('passwordConfirmation','Repeat the new password')],'Set password',async d=>{
+ popup('Set a new password',el('p','The log of Slayarr’s container now has a code that works once, within 15 minutes. A name that nobody has yet creates a new administrator.'),form([['username','Username','','text',true],['token','Code from the log','','text',true],newPassword('password','New password'),newPassword('passwordConfirmation','Repeat the new password')],'Set password',async d=>{
   await api('reset-password',d)
   signInNews='Password set. Sign in with it now.';await render()
  }))
@@ -58,7 +58,7 @@ async function firstAccount(v,kind=plexAnswer()==='signed'?'plex':'',kept={forms
   for(const name of ['code','rememberMe'])if(kept.last?.elements[name])f.elements[name].value=kept.last.elements[name].value
   return kept.last=f
  }
- if(kind!=='plex')return popup('Welcome to Slayarr',...intro,entry(kind?serverFields(kind):[['username','Username','','text',true],newPassword('password','Password (at least 15 characters)'),newPassword('again','Repeat the password')]),...other)
+ if(kind!=='plex')return popup('Welcome to Slayarr',...intro,entry(kind?serverFields(kind):[['username','Username','','text',true],newPassword('password','Password'),newPassword('again','Repeat the password')]),...other)
  if(plexAnswer()!=='signed')return popup('Welcome to Slayarr',...intro,actions(elsewhere('Sign in with Plex','/login/plex?for=setup')),...other)
  try{
   const own=kept.own??=await ownServers()

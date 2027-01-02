@@ -67,7 +67,7 @@ async function editPerson(p){
  const password=p?.linked&&!p.password?'Password at Slayarr (blank for none)':p?.password?'New password (blank keeps the present one)':'Password'
  const f=form([
   ['name','Name',p?.name||'','text',true],
-  ['password',password,'','password',false,{help:'At least 15 characters. Not needed with a Jellyfin user ID. A new password signs this person out everywhere.'}],
+  ['password',password,'','password',false,{help:'Not needed with a Jellyfin user ID. A new password signs this person out everywhere.'}],
   ['role','Permissions',role,roles],
   ['tags','Tags',p?.tags||'','text',false,{help:'Titles get these when a request for them is approved. '+(p?'':'Left empty, a tag is made from the name.')}],
   ...p?.linked?[]:[['jellyfin','Jellyfin user ID',p?.jellyfin||'','text',false,{help:'Joins this account to a user of Jellyfin or a server like it. The plugin fills it in for new people.'}]],

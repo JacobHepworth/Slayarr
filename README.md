@@ -8,7 +8,7 @@ Slayarr brings the jobs of Radarr, Sonarr and a request page together in one app
 
 It starts empty. You choose the sources, the download clients, the notifications and the media server it works with, and you can add more as your home lab grows.
 
-> **Version 0.1.5 is an alpha.** Things can break or change between versions. Make backups, and expect rough edges. What has been tested, and how, is in [Radarr and Sonarr parity](docs/radarr-sonarr.md#how-it-was-tested).
+> **Version 0.1.6 is an alpha.** Things can break or change between versions. Make backups, and expect rough edges. What has been tested, and how, is in [Radarr and Sonarr parity](docs/radarr-sonarr.md#how-it-was-tested).
 
 ## What it does
 
@@ -218,7 +218,7 @@ From here on, Slayarr works by itself: it reads the indexers every 30 minutes, s
 
 ## How it compares
 
-| Program | In 0.1.5 | More |
+| Program | In 0.1.6 | More |
 | --- | --- | --- |
 | Radarr, Sonarr | Most of what they do, in one application | [Parity and testing](docs/radarr-sonarr.md) |
 | Prowlarr | Parity isn't the goal. Indexers are managed in Slayarr itself, and its Cardigann engine runs the definition files of Prowlarr's indexers once you import them | [Prowlarr and the Cardigann engine](docs/prowlarr.md) |

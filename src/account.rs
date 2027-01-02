@@ -186,8 +186,10 @@ pub fn welcome(db: &Connection) -> Result<Value> {
     Ok(json!({"error":"Sign in first","account":account,"first":first,"sso":identity::provider_name(),"server":household::offer(db)?}))
 }
 
-/// Sessions last a week and are renewed by use in its second half, as upstream's sign-in cookies.
+/// Without "Remember me" a session ends with the browser, or after a week without use. It is renewed in the second half.
 const WEEK: i64 = 7 * 86400;
+/// With it, people stay signed in until they log out. Browsers keep no cookie for longer than this, so use renews it daily.
+const KEPT: i64 = 400 * 86400;
 const COOKIE: &str = "SlayarrAuth";
 /// Where cookies count: not for other services on the same host, if Slayarr has a path of its own there.
 pub fn path() -> &'static str {
@@ -200,7 +202,7 @@ pub fn signed_out(https: bool) -> String {
     format!("{COOKIE}=; HttpOnly; SameSite=Lax; Path={}; Max-Age=0{}", path(), secure(https))
 }
 fn cookie(id: &str, remember: bool, https: bool) -> String {
-    let lasting = if remember { format!("; Max-Age={WEEK}") } else { String::new() };
+    let lasting = if remember { format!("; Max-Age={KEPT}") } else { String::new() };
     format!("{COOKIE}={id}; HttpOnly; SameSite=Lax; Path={}{lasting}{}", path(), secure(https))
 }
 /// Only this digest is stored, so a copied database can't sign in. What it is made of is random and long.
@@ -227,7 +229,7 @@ pub fn begin(db: &Connection, who: &Person, remember: bool, https: bool) -> Resu
     db.execute("DELETE FROM sessions WHERE expires<=unixepoch()", [])?;
     db.execute(
         "INSERT INTO sessions(id,owner,sid,subject,id_token,remember,expires) VALUES(?,?,?,?,?,?,unixepoch()+?)",
-        params![digest(&id)?.as_slice(), who.owner, who.sid, who.subject, who.id_token, remember, WEEK],
+        params![digest(&id)?.as_slice(), who.owner, who.sid, who.subject, who.id_token, remember, if remember { KEPT } else { WEEK }],
     )?;
     Ok(cookie(&id, remember, https))
 }
@@ -260,7 +262,8 @@ pub fn standing(db: &Connection, id: i64) -> Result<Access> {
 /// The salt and the digest that are kept for a password.
 pub type Seal = ([u8; 32], [u8; 32]);
 pub fn seal(password: &str) -> Result<Seal> {
-    ensure!(password.chars().count() >= 15 && password.len() <= 1024, "Choose a password of at least 15 characters");
+    ensure!(!password.is_empty(), "Enter a password");
+    ensure!(password.len() <= 1024, "Choose a shorter password");
     let salt = credentials::random()?;
     Ok((salt, credentials::derive(password, &salt)?))
 }
@@ -354,12 +357,13 @@ pub fn authorized(db: &Connection, cookies: &str, https: bool) -> Result<(Access
         Some(("oidc", subject)) if identity::permits(subject) => Access::Admin(0),
         _ => Access::Nobody,
     };
-    if access == Access::Nobody || left > WEEK / 2 {
+    let (whole, enough) = if remember { (KEPT, KEPT - 86400) } else { (WEEK, WEEK / 2) };
+    if access == Access::Nobody || left > enough {
         return Ok((access, None));
     }
     db.execute(
         "UPDATE sessions SET expires=unixepoch()+? WHERE id=?",
-        params![WEEK, key.as_slice()],
+        params![whole, key.as_slice()],
     )?;
     Ok((access, Some(cookie(id, remember, https))))
 }
